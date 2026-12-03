@@ -20,10 +20,23 @@ namespace LogicLab
         public Challenge Active { get; private set; }
         string _sandboxJson;
 
+        /// <summary>The save slot (0-4) the current sandbox came from or was last saved to; -1 if none.</summary>
+        public int CurrentSlot { get; private set; } = -1;
+        public string CurrentSlotName { get; private set; }
+
+        // Undo / redo: snapshots of the whole board as JSON.
+        const int MaxHistory = 100;
+        readonly List<string> _undo = new List<string>();
+        readonly List<string> _redo = new List<string>();
+        float _pollTimer;
+
         void Awake()
         {
             I = this;
             Application.targetFrameRate = 120;
+            Application.runInBackground = true;
+            AudioListener.volume = PlayerPrefs.GetFloat("volume", 0.8f);
+            Wire.ShowPulses = PlayerPrefs.GetInt("pulses", 1) == 1;
             SetupCamera();
             CreateGrid();
             Sfx.Init(gameObject);
@@ -36,7 +49,11 @@ namespace LogicLab
         void Start()
         {
             bool firstRun = PlayerPrefs.GetInt("seen_intro", 0) == 0;
-            if (!SaveSystem.LoadSandbox(Circuit)) BuildDemo();
+            if (!SaveSystem.LoadAutosave(Circuit)) BuildDemo();
+            CurrentSlot = PlayerPrefs.GetInt("current_slot", -1);
+            var slot = CurrentSlot >= 0 ? SaveSystem.ReadSlot(CurrentSlot) : null;
+            if (slot == null) CurrentSlot = -1;
+            else CurrentSlotName = slot.name;
             Hud.RefreshMode();
             if (firstRun)
             {
@@ -72,10 +89,48 @@ namespace LogicLab
             }
         }
 
-        void OnApplicationQuit()
+        void Update()
         {
-            if (Active == null) SaveSystem.SaveSandbox(Circuit);
-            else SaveChallengeWork();
+            _pollTimer -= Time.unscaledDeltaTime;
+            if (_pollTimer <= 0f)
+            {
+                _pollTimer = 0.25f;
+                Achievements.Poll(Circuit);
+            }
+        }
+
+        void OnApplicationQuit() => AutosaveNow();
+
+        void OnApplicationPause(bool paused)
+        {
+            if (paused) AutosaveNow();
+        }
+
+        /// <summary>Keeps "where you left off" so the game reopens exactly as you left it.</summary>
+        public void AutosaveNow()
+        {
+            if (Active == null) SaveSystem.SaveAutosave(Circuit);
+            else
+            {
+                SaveChallengeWork();
+                if (_sandboxJson != null)
+                {
+                    try { System.IO.File.WriteAllText(SaveSystem.AutosavePath, _sandboxJson); }
+                    catch (System.Exception e) { Debug.LogWarning("[Logic Lab] " + e.Message); }
+                }
+            }
+            PlayerPrefs.SetInt("current_slot", CurrentSlot);
+            PlayerPrefs.Save();
+        }
+
+        public void Quit()
+        {
+            AutosaveNow();
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
         }
 
         void SetupCamera()
@@ -164,26 +219,152 @@ namespace LogicLab
             return Active.IsAllowed(t);
         }
 
-        // ---------------------------------------------------------------- sandbox
+        // ---------------------------------------------------------------- undo / redo
 
-        public void SaveSandbox()
+        /// <summary>Call BEFORE changing the board so the change can be undone.</summary>
+        public void RecordUndo() => RecordUndo(SaveSystem.ToJson(Circuit));
+
+        public void RecordUndo(string snapshot)
         {
-            if (Active != null) { Hud.Toast("Saving works in Sandbox mode. Your challenge work is kept automatically."); return; }
-            if (SaveSystem.SaveSandbox(Circuit)) { Hud.Toast("Sandbox saved."); Sfx.Play("place"); }
+            _undo.Add(snapshot);
+            if (_undo.Count > MaxHistory) _undo.RemoveAt(0);
+            _redo.Clear();
+        }
+
+        public bool CanUndo => _undo.Count > 0;
+        public bool CanRedo => _redo.Count > 0;
+
+        public void Undo()
+        {
+            if (!StepHistory(_undo, _redo)) { Hud.Toast("Nothing to undo."); return; }
+            Achievements.Unlock("undo");
+            Hud.Toast("Undone.");
+        }
+
+        public void Redo()
+        {
+            if (!StepHistory(_redo, _undo)) { Hud.Toast("Nothing to redo."); return; }
+            Hud.Toast("Redone.");
+        }
+
+        bool StepHistory(List<string> from, List<string> to)
+        {
+            if (from.Count == 0) { Sfx.Play("error", 0.3f); return false; }
+            Board.ResetInteraction();
+            to.Add(SaveSystem.ToJson(Circuit));
+            string json = from[from.Count - 1];
+            from.RemoveAt(from.Count - 1);
+            SaveSystem.FromJson(Circuit, json, animate: false);
+            Sfx.Play("undo");
+            return true;
+        }
+
+        void ClearHistory()
+        {
+            _undo.Clear();
+            _redo.Clear();
+        }
+
+        // ---------------------------------------------------------------- simulation controls
+
+        public void CycleSpeed(int dir = 1)
+        {
+            int n = Circuit.Speeds.Length;
+            Circuit.SpeedIndex = (Circuit.SpeedIndex + dir + n) % n;
+            if (Circuit.SpeedIndex == n - 1) Achievements.Unlock("overclock");
+            Hud.RefreshSpeed();
+            Hud.Toast($"Simulation speed: {Hud.SpeedText(Circuit.Speed)}");
+            Sfx.Play("click");
+        }
+
+        public void StepOnce()
+        {
+            if (!Circuit.Paused) { Hud.TogglePause(); }
+            Circuit.Tick();
+            Hud.Toast($"Stepped 1 tick (tick {Circuit.TickCount}).");
+        }
+
+        // ---------------------------------------------------------------- save slots
+
+        public void SaveToSlot(int slot, string name)
+        {
+            if (Active != null) { Hud.Toast("Exit the challenge first. Challenge work is kept automatically."); Sfx.Play("error"); return; }
+            if (SaveSystem.SaveSlot(slot, name, Circuit))
+            {
+                CurrentSlot = slot;
+                CurrentSlotName = SaveSystem.CleanName(name, slot);
+                AutosaveNow();
+                Hud.RefreshMode();
+                Hud.Toast($"Saved \"{Hud.Escape(CurrentSlotName)}\" to slot {slot + 1}.", Art.SignalOn);
+                Sfx.Play("save");
+                Achievements.OnSaved();
+            }
             else { Hud.Toast("Could not save.", Art.Danger); Sfx.Play("error"); }
         }
 
-        public void LoadSandbox()
+        public void LoadFromSlot(int slot)
         {
-            if (Active != null) { Hud.Toast("Exit the challenge first."); return; }
-            if (SaveSystem.LoadSandbox(Circuit)) { Hud.Toast("Sandbox loaded."); Sfx.Play("place"); }
-            else { Hud.Toast("No save yet. Press Save first.", Art.Danger); Sfx.Play("error"); }
+            if (Active != null) ExitChallenge(silent: true);
+            var file = SaveSystem.ReadSlot(slot);
+            if (file == null) { Hud.Toast("That slot is empty.", Art.Danger); Sfx.Play("error"); return; }
+            RecordUndo();
+            Board.ResetInteraction();
+            SaveSystem.FromData(Circuit, file.circuit);
+            CurrentSlot = slot;
+            CurrentSlotName = file.name;
+            AutosaveNow();
+            Board.FrameAll();
+            Hud.RefreshMode();
+            Hud.Toast($"Loaded \"{Hud.Escape(file.name)}\". (Ctrl+Z to go back)");
+            Sfx.Play("load");
+        }
+
+        public void RenameSlot(int slot, string name)
+        {
+            if (!SaveSystem.RenameSlot(slot, name)) { Hud.Toast("Could not rename.", Art.Danger); Sfx.Play("error"); return; }
+            if (slot == CurrentSlot) CurrentSlotName = SaveSystem.CleanName(name, slot);
+            Hud.RefreshMode();
+            Sfx.Play("click");
+        }
+
+        public void DeleteSlot(int slot)
+        {
+            if (!SaveSystem.DeleteSlot(slot)) { Hud.Toast("Could not delete.", Art.Danger); Sfx.Play("error"); return; }
+            if (slot == CurrentSlot) { CurrentSlot = -1; CurrentSlotName = null; }
+            Hud.RefreshMode();
+            Hud.Toast($"Slot {slot + 1} deleted.");
+            Sfx.Play("delete");
+        }
+
+        /// <summary>F5: save over the current slot, or pick one if there isn't one yet.</summary>
+        public void QuickSave()
+        {
+            if (Active != null) { Hud.Toast("Exit the challenge first. Challenge work is kept automatically."); return; }
+            if (CurrentSlot >= 0 && SaveSystem.ReadSlot(CurrentSlot) != null) SaveToSlot(CurrentSlot, CurrentSlotName);
+            else Hud.OpenSaves();
+        }
+
+        /// <summary>Starts a fresh, empty sandbox (the old one can be brought back with Ctrl+Z).</summary>
+        public void NewCircuit()
+        {
+            if (Active != null) ExitChallenge(silent: true);
+            RecordUndo();
+            Board.ResetInteraction();
+            Circuit.Clear(false);
+            CurrentSlot = -1;
+            CurrentSlotName = null;
+            Board.FrameAll();
+            Hud.RefreshMode();
+            Hud.Toast("New circuit. (Ctrl+Z brings the old one back)");
+            Sfx.Play("delete");
         }
 
         public void ClearBoard()
         {
+            RecordUndo();
+            Board.ResetInteraction();
             Circuit.Clear(keepLocked: Active != null);
-            Hud.Toast(Active != null ? "Cleared your gates." : "Board cleared.");
+            Hud.Toast(Active != null ? "Cleared your gates. (Ctrl+Z to undo)" : "Board cleared. (Ctrl+Z to undo)");
             Sfx.Play("delete");
         }
 
@@ -196,6 +377,9 @@ namespace LogicLab
 
             Active = c;
             Circuit.Paused = false;
+            Hud.RefreshPause();
+            Board.ResetInteraction();
+            ClearHistory();
 
             string work = PlayerPrefs.GetString("work_" + c.Id, "");
             if (!string.IsNullOrEmpty(work)) SaveSystem.FromJson(Circuit, work);
@@ -210,15 +394,21 @@ namespace LogicLab
             Sfx.Play("place");
         }
 
-        public void ExitChallenge()
+        public void ExitChallenge() => ExitChallenge(false);
+
+        public void ExitChallenge(bool silent)
         {
             if (Active == null) return;
             SaveChallengeWork();
             Active = null;
+            Board.ResetInteraction();
+            ClearHistory();
             SaveSystem.FromJson(Circuit, _sandboxJson);
+            _sandboxJson = null;
             Cam.orthographicSize = 9f;
+            Board.FrameAll();
             Hud.RefreshMode();
-            Hud.Toast("Back in the Sandbox.");
+            if (!silent) Hud.Toast("Back in the Sandbox.");
         }
 
         void SaveChallengeWork()
@@ -276,8 +466,10 @@ namespace LogicLab
         public void ResetChallenge()
         {
             if (Active == null) return;
+            RecordUndo();
+            Board.ResetInteraction();
             Circuit.Clear(keepLocked: true);
-            Hud.Toast("Challenge reset.");
+            Hud.Toast("Challenge reset. (Ctrl+Z to undo)");
             Sfx.Play("delete");
         }
 
@@ -352,6 +544,7 @@ namespace LogicLab
                 Sfx.Play("success", 0.7f);
                 Hud.Toast($"Solved {c.Name}!", Art.SignalOn);
                 SaveChallengeWork();
+                Achievements.OnChallengeSolved();
             }
             else
             {

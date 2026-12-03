@@ -65,7 +65,7 @@ namespace LogicLab
         static readonly PartType[] NorOnly = { PartType.Nor };
         static readonly PartType[] Basic = { PartType.Not, PartType.And, PartType.Or };
         static readonly PartType[] AllGates =
-            { PartType.Not, PartType.And, PartType.Or, PartType.Nand, PartType.Nor, PartType.Xor, PartType.Xnor };
+            { PartType.Buffer, PartType.Not, PartType.And, PartType.Or, PartType.Nand, PartType.Nor, PartType.Xor, PartType.Xnor };
 
         public static readonly Challenge[] All =
         {

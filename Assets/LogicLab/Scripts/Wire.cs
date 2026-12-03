@@ -9,8 +9,16 @@ namespace LogicLab
         public Pin From; // an output pin
         public Pin To;   // an input pin
 
+        /// <summary>Little glowing "data packets" that run along wires carrying ON. Toggle in Settings.</summary>
+        public static bool ShowPulses = true;
+        const float PulseSpeed = 5f;     // world units per second (scaled by the simulation speed)
+        const float PulseSpacing = 2.5f; // world units between packets
+        const int MaxPulses = 12;
+
         LineRenderer _line;
         readonly List<Vector3> _points = new List<Vector3>();
+        readonly List<SpriteRenderer> _pulses = new List<SpriteRenderer>();
+        float _length, _phase;
         bool _hover;
 
         public bool Value => From != null && From.Value;
@@ -68,6 +76,40 @@ namespace LogicLab
             Route(From.Position, To.Position, _points);
             _line.positionCount = _points.Count;
             _line.SetPositions(_points.ToArray());
+            _length = 0f;
+            for (int i = 0; i < _points.Count - 1; i++) _length += Vector3.Distance(_points[i], _points[i + 1]);
+        }
+
+        Vector3 PointAt(float d)
+        {
+            for (int i = 0; i < _points.Count - 1; i++)
+            {
+                float seg = Vector3.Distance(_points[i], _points[i + 1]);
+                if (d <= seg) return Vector3.Lerp(_points[i], _points[i + 1], seg < 1e-5f ? 0f : d / seg);
+                d -= seg;
+            }
+            return _points.Count > 0 ? _points[_points.Count - 1] : transform.position;
+        }
+
+        void UpdatePulses(bool on)
+        {
+            int want = on && ShowPulses && _length > 0.01f
+                ? Mathf.Clamp(Mathf.FloorToInt(_length / PulseSpacing) + 1, 1, MaxPulses)
+                : 0;
+            while (_pulses.Count < want)
+                _pulses.Add(Art.MakeSprite(transform, "Pulse", Art.Glow, new Color(0.75f, 1f, 0.85f, 0.9f), new Vector2(0.42f, 0.42f), 2));
+            for (int i = 0; i < _pulses.Count; i++) _pulses[i].enabled = i < want;
+            if (want == 0) return;
+
+            var gm = GameManager.I;
+            float speed = gm != null && gm.Circuit != null ? (gm.Circuit.Paused ? 0f : gm.Circuit.Speed) : 1f;
+            _phase = (_phase + Time.deltaTime * PulseSpeed * Mathf.Sqrt(speed)) % PulseSpacing;
+            for (int i = 0; i < want; i++)
+            {
+                float d = _phase + i * PulseSpacing;
+                if (d > _length) { _pulses[i].enabled = false; continue; }
+                _pulses[i].transform.position = PointAt(d);
+            }
         }
 
         public float DistanceTo(Vector2 p)
@@ -93,6 +135,7 @@ namespace LogicLab
             if (_hover) c = Color.Lerp(c, Art.Danger, 0.6f);
             _line.startColor = _line.endColor = c;
             _line.widthMultiplier = Value ? 0.13f : 0.1f;
+            UpdatePulses(Value);
         }
     }
 }

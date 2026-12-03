@@ -15,8 +15,15 @@ namespace LogicLab
 
         public readonly List<Part> Parts = new List<Part>();
         public readonly List<Wire> Wires = new List<Wire>();
+        public static readonly float[] Speeds = { 0.25f, 0.5f, 1f, 2f, 4f, 8f };
+
         public bool Paused;
         public long TickCount;
+        public int SpeedIndex = 2; // 1x
+        public float Speed => Speeds[SpeedIndex];
+
+        /// <summary>True while the challenge tester runs ticks instantly, so buzzers stay quiet.</summary>
+        public static bool Silent;
 
         int _nextId = 1;
         float _accumulator;
@@ -31,15 +38,16 @@ namespace LogicLab
         void Update()
         {
             if (Paused) return;
-            _accumulator += Time.deltaTime * TickRate;
+            _accumulator += Time.deltaTime * TickRate * Speed;
+            const int maxSteps = 20;
             int steps = 0;
-            while (_accumulator >= 1f && steps < 8)
+            while (_accumulator >= 1f && steps < maxSteps)
             {
                 Tick();
                 _accumulator -= 1f;
                 steps++;
             }
-            if (steps == 8) _accumulator = 0f; // don't spiral if the game hitches
+            if (steps == maxSteps) _accumulator = 0f; // don't spiral if the game hitches
         }
 
         public void Tick()
@@ -57,14 +65,14 @@ namespace LogicLab
 
         // ---------------------------------------------------------------- building
 
-        public Part AddPart(PartType type, Vector2Int cell, int id = 0)
+        public Part AddPart(PartType type, Vector2Int cell, int id = 0, bool animate = true)
         {
             if (id <= 0) id = _nextId;
             _nextId = Mathf.Max(_nextId, id + 1);
             var go = new GameObject();
             go.transform.SetParent(_partRoot, false);
             var part = go.AddComponent<Part>();
-            part.Build(type, id, cell);
+            part.Build(type, id, cell, animate);
             Parts.Add(part);
             return part;
         }
@@ -182,7 +190,25 @@ namespace LogicLab
         /// <summary>Runs ticks instantly (used by the challenge tester).</summary>
         public void RunTicks(int n)
         {
-            for (int i = 0; i < n; i++) Tick();
+            Silent = true;
+            try { for (int i = 0; i < n; i++) Tick(); }
+            finally { Silent = false; }
+        }
+
+        /// <summary>True if a signal leaving <paramref name="from"/> can travel around and reach it again.</summary>
+        public bool HasLoopThrough(Part from)
+        {
+            var seen = new HashSet<Part>();
+            var stack = new Stack<Part>();
+            foreach (var o in from.Outputs) foreach (var w in o.OutWires) stack.Push(w.To.Owner);
+            while (stack.Count > 0)
+            {
+                var p = stack.Pop();
+                if (p == from) return true;
+                if (!seen.Add(p)) continue;
+                foreach (var o in p.Outputs) foreach (var w in o.OutWires) stack.Push(w.To.Owner);
+            }
+            return false;
         }
     }
 }
