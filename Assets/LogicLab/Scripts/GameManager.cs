@@ -49,6 +49,7 @@ namespace LogicLab
         void Start()
         {
             bool firstRun = PlayerPrefs.GetInt("seen_intro", 0) == 0;
+            Builtins.MarkUnlockedAsSeen();
             if (!SaveSystem.LoadAutosave(Circuit)) BuildDemo();
             CurrentSlot = PlayerPrefs.GetInt("current_slot", -1);
             var slot = CurrentSlot >= 0 ? SaveSystem.ReadSlot(CurrentSlot) : null;
@@ -317,6 +318,7 @@ namespace LogicLab
             Hud.RefreshMode();
             Hud.Toast($"Loaded \"{Hud.Escape(file.name)}\". (Ctrl+Z to go back)");
             Sfx.Play("load");
+            ReportMissingChips();
         }
 
         public void RenameSlot(int slot, string name)
@@ -357,6 +359,117 @@ namespace LogicLab
             Hud.RefreshMode();
             Hud.Toast("New circuit. (Ctrl+Z brings the old one back)");
             Sfx.Play("delete");
+        }
+
+        // ---------------------------------------------------------------- chips
+
+        /// <summary>The chip last opened with Edit, so "Make chip" can suggest its name again.</summary>
+        public string EditingChip { get; private set; }
+
+        /// <summary>Turns the board into a chip (or replaces the chip with that name).</summary>
+        public void MakeChip(string name)
+        {
+            if (Active != null) { Hud.Toast("Chips are made in the Sandbox.", Art.Danger); Sfx.Play("error"); return; }
+            bool replacing = Chips.Find(name) != null;
+            string error = Chips.Make(name, Circuit, out var def);
+            if (error != null) { Hud.Toast(error, Art.Danger); Sfx.Play("error"); return; }
+            EditingChip = def.name;
+            Hud.Toast($"{(replacing ? "Updated" : "Made")} chip \"{Hud.Escape(def.name)}\": {def.inputs.Length} in, {def.outputs.Length} out. Place it from CHIPS (C).", Art.SignalOn);
+            Sfx.Play("success", 0.6f);
+            Achievements.Unlock("chip_made");
+            Hud.OpenChips();
+        }
+
+        /// <summary>Opens a chip's circuit on the board so you can change it, then make it again with the same name.</summary>
+        public void EditChip(ChipDef def)
+        {
+            if (Active != null) ExitChallenge(silent: true);
+            RecordUndo();
+            Board.ResetInteraction();
+            SaveSystem.FromData(Circuit, def.circuit);
+            CurrentSlot = -1;
+            CurrentSlotName = null;
+            bool builtin = Builtins.Find(def.name) == def;
+            if (!builtin) EditingChip = def.name;
+            Board.FrameAll();
+            Hud.RefreshMode();
+            Hud.Toast(builtin
+                ? $"Inside \"{Hud.Escape(def.name)}\": hover parts to see how it works. (Ctrl+Z to go back)"
+                : $"Editing \"{Hud.Escape(def.name)}\". Change it, then CHIPS > Make chip with the same name. (Ctrl+Z to go back)");
+            Sfx.Play("load");
+            ReportMissingChips();
+        }
+
+        public void DeleteChip(ChipDef def)
+        {
+            if (!Chips.Delete(def)) { Hud.Toast("Could not delete the chip.", Art.Danger); Sfx.Play("error"); return; }
+            if (EditingChip == def.name) EditingChip = null;
+            if (Board.PlaceChip == def) Board.SetTool(Board.ToolMode.Select);
+            Hud.Toast($"Deleted chip \"{Hud.Escape(def.name)}\". Copies already on this board keep working.");
+            Sfx.Play("delete");
+        }
+
+        // ---------------------------------------------------------------- the computer
+
+        /// <summary>The first ROM on the board, or null.</summary>
+        public Part FindRom()
+        {
+            foreach (var p in Circuit.Parts) if (p.Type == PartType.Rom) return p;
+            return null;
+        }
+
+        /// <summary>Runs the board's ROM program and checks it against a programming puzzle.</summary>
+        public bool CheckProgram(ProgramPuzzle puzzle)
+        {
+            var rom = FindRom();
+            if (rom == null)
+            {
+                Hud.Toast("There's no ROM on the board. Load the Computer example first (Guide or Examples).", Art.Danger);
+                Sfx.Play("error");
+                return false;
+            }
+            var got = Isa.Run(rom.Program, 400, puzzle.Expect.Length);
+            bool ok = got.Count == puzzle.Expect.Length;
+            for (int i = 0; ok && i < got.Count; i++) if (got[i] != puzzle.Expect[i]) ok = false;
+            if (ok)
+            {
+                bool first = !puzzle.Solved;
+                puzzle.Solved = true;
+                Hud.Toast($"\"{puzzle.Name}\" solved! Watch your computer run it (press ] to speed up).", Art.SignalOn);
+                Sfx.Play("success", 0.7f);
+                if (first) Achievements.OnProgramSolved();
+            }
+            else
+            {
+                string shown = got.Count == 0 ? "nothing (it never runs OUT)" : string.Join(", ", got);
+                Hud.Toast($"Not yet. Your program shows: {shown}.  Want: {string.Join(", ", puzzle.Expect)}", Art.Danger);
+                Sfx.Play("fail");
+            }
+            return ok;
+        }
+
+        /// <summary>Tells the player if a load skipped chips that were deleted from the library.</summary>
+        void ReportMissingChips()
+        {
+            if (SaveSystem.MissingChips == 0) return;
+            Hud.Toast($"{SaveSystem.MissingChips} chip(s) were left out because they're no longer in your library.", Art.Danger);
+            SaveSystem.MissingChips = 0;
+        }
+
+        /// <summary>Loads one of the built-in example circuits as a new unsaved sandbox (Ctrl+Z goes back).</summary>
+        public void LoadExample(Examples.Info example)
+        {
+            if (Active != null) ExitChallenge(silent: true);
+            RecordUndo();
+            Board.ResetInteraction();
+            Circuit.Clear(false);
+            example.Build(Circuit);
+            CurrentSlot = -1;
+            CurrentSlotName = null;
+            Board.FrameAll();
+            Hud.RefreshMode();
+            Hud.Toast($"Example: {example.Name}. Hover parts to see how they work. (Ctrl+Z to go back)");
+            Sfx.Play("load");
         }
 
         public void ClearBoard()
@@ -488,9 +601,17 @@ namespace LogicLab
             var saved = new bool[ins.Count];
             for (int i = 0; i < ins.Count; i++) saved[i] = ins[i].State;
 
+            if (c.IsTimed)
+            {
+                RunTimedTest(c, ins, outs, saved);
+                return;
+            }
+
             var sb = new StringBuilder();
             bool allPass = true;
             int n = c.Inputs.Length;
+            bool big = n > 4; // big tables only list the wrong rows
+            int fails = 0;
             for (int m = 0; m < (1 << n); m++)
             {
                 var combo = Challenge.Combo(m, n);
@@ -503,7 +624,7 @@ namespace LogicLab
                 bool stable = true;
                 for (int k = 0; k < 8; k++)
                 {
-                    Circuit.Tick();
+                    Circuit.RunTicks(1);
                     for (int o = 0; o < outs.Count; o++)
                         if (outs[o].LampLit != got[o]) stable = false;
                 }
@@ -512,6 +633,8 @@ namespace LogicLab
                 bool rowPass = stable;
                 for (int o = 0; o < outs.Count; o++) if (got[o] != want[o]) rowPass = false;
                 allPass &= rowPass;
+                if (!rowPass) fails++;
+                if (big && (rowPass || fails > 6)) continue;
 
                 for (int i = 0; i < n; i++) sb.Append(c.Inputs[i]).Append('=').Append(combo[i] ? 1 : 0).Append(' ');
                 sb.Append("->  ");
@@ -529,7 +652,70 @@ namespace LogicLab
             }
 
             for (int i = 0; i < ins.Count; i++) ins[i].State = saved[i];
+            if (big)
+                sb.Append(fails == 0 ? $"<color=#5CFF94>All {1 << n} combinations OK.</color>\n"
+                                     : $"<color=#9AA3B5>{fails} of {1 << n} combinations wrong{(fails > 6 ? " (first 6 shown)" : "")}.</color>\n");
+            FinishTest(c, allPass, sb);
+        }
 
+        /// <summary>
+        /// Timed challenges: switch everything on fresh, then walk through the steps in order.
+        /// The lamps must match after each step, so the circuit has to remember what happened before.
+        /// </summary>
+        void RunTimedTest(Challenge c, List<Part> ins, List<Part> outs, bool[] saved)
+        {
+            foreach (var p in Circuit.Parts) p.PowerOn();
+
+            var lines = new List<string>();
+            int failAt = -1;
+            for (int k = 0; k < c.Steps.Length && failAt < 0; k++)
+            {
+                var step = c.Steps[k];
+                for (int i = 0; i < ins.Count; i++) ins[i].State = step.In[i];
+                Circuit.RunTicks(30);
+                var got = new bool[outs.Count];
+                for (int o = 0; o < outs.Count; o++) got[o] = outs[o].LampLit;
+                bool stable = true;
+                for (int t = 0; t < 8; t++)
+                {
+                    Circuit.RunTicks(1);
+                    for (int o = 0; o < outs.Count; o++)
+                        if (outs[o].LampLit != got[o]) stable = false;
+                }
+
+                bool pass = stable;
+                for (int o = 0; o < outs.Count; o++) if (got[o] != step.Out[o]) pass = false;
+
+                var sb = new StringBuilder();
+                sb.Append($"{k + 1}.  ");
+                for (int i = 0; i < ins.Count; i++) sb.Append(c.Inputs[i]).Append('=').Append(step.In[i] ? 1 : 0).Append(' ');
+                sb.Append("->  ");
+                for (int o = 0; o < outs.Count; o++) sb.Append(c.Outputs[o]).Append('=').Append(got[o] ? 1 : 0).Append(' ');
+                if (pass) sb.Append("  <color=#5CFF94>OK</color>");
+                else if (!stable) sb.Append("  <color=#FF6B6B>FLICKERS</color>");
+                else
+                {
+                    sb.Append("  <color=#FF6B6B>WRONG</color> <color=#9AA3B5>(want ");
+                    for (int o = 0; o < outs.Count; o++) sb.Append(step.Out[o] ? 1 : 0);
+                    sb.Append(")</color>");
+                }
+                lines.Add(sb.ToString());
+                if (!pass) failAt = k;
+            }
+
+            for (int i = 0; i < ins.Count; i++) ins[i].State = saved[i];
+
+            // Keep the report short: a few steps leading up to the first mistake (or the last few if all passed).
+            var report = new StringBuilder();
+            int from = failAt >= 0 ? Mathf.Max(0, failAt - 5) : Mathf.Max(0, lines.Count - 4);
+            if (from > 0) report.Append($"<color=#9AA3B5>(steps 1-{from} OK)</color>\n");
+            for (int k = from; k < lines.Count; k++) report.Append(lines[k]).Append('\n');
+            if (failAt >= 0) report.Append($"<color=#9AA3B5>Stopped at step {failAt + 1} of {c.Steps.Length}.</color>\n");
+            FinishTest(c, failAt < 0, report);
+        }
+
+        void FinishTest(Challenge c, bool allPass, StringBuilder sb)
+        {
             int gates = 0;
             foreach (var p in Circuit.Parts) if (!p.Locked) gates++;
 
@@ -540,11 +726,16 @@ namespace LogicLab
                 int best = PlayerPrefs.GetInt(key, int.MaxValue);
                 bool record = gates < best;
                 if (record) { PlayerPrefs.SetInt(key, gates); PlayerPrefs.Save(); }
-                sb.Insert(0, $"<color=#5CFF94><b>SOLVED!</b></color>  Gates used: {gates}{(record ? "  (new best!)" : "")}\n\n");
+                string par;
+                if (gates < c.Par) par = $"<color=#FFD24D><b>BEAT PAR ({c.Par})!</b> Amazing!</color>";
+                else if (gates == c.Par) par = $"<color=#FFD24D><b>PERFECT!</b> You matched par ({c.Par}).</color>";
+                else par = $"<color=#9AA3B5>Par is {c.Par}. Can you use fewer parts?</color>";
+                sb.Insert(0, $"<color=#5CFF94><b>SOLVED!</b></color>  Parts used: {gates}{(record ? "  (new best!)" : "")}\n{par}\n\n");
                 Sfx.Play("success", 0.7f);
                 Hud.Toast($"Solved {c.Name}!", Art.SignalOn);
                 SaveChallengeWork();
                 Achievements.OnChallengeSolved();
+                Builtins.AnnounceUnlocks();
             }
             else
             {

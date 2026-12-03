@@ -65,14 +65,14 @@ namespace LogicLab
 
         // ---------------------------------------------------------------- building
 
-        public Part AddPart(PartType type, Vector2Int cell, int id = 0, bool animate = true)
+        public Part AddPart(PartType type, Vector2Int cell, int id = 0, bool animate = true, ChipDef chip = null)
         {
             if (id <= 0) id = _nextId;
             _nextId = Mathf.Max(_nextId, id + 1);
             var go = new GameObject();
             go.transform.SetParent(_partRoot, false);
             var part = go.AddComponent<Part>();
-            part.Build(type, id, cell, animate);
+            part.Build(type, id, cell, animate, chip);
             Parts.Add(part);
             return part;
         }
@@ -131,22 +131,26 @@ namespace LogicLab
 
         // ---------------------------------------------------------------- queries
 
-        public bool CanPlace(Vector2Int cell, Part ignore = null)
+        /// <summary>True if a part of the given half-size fits at <paramref name="cell"/> without overlapping another.</summary>
+        public bool CanPlace(Vector2Int cell, float halfW, float halfH, Part ignore = null)
         {
             foreach (var p in Parts)
             {
                 if (p == ignore) continue;
-                if (Mathf.Abs(p.Cell.x - cell.x) < 2 && Mathf.Abs(p.Cell.y - cell.y) < 2) return false;
+                if (Mathf.Abs(p.Cell.x - cell.x) < p.HalfW + halfW && Mathf.Abs(p.Cell.y - cell.y) < p.HalfH + halfH) return false;
             }
             return true;
         }
+
+        public bool CanPlace(Vector2Int cell, Part ignore = null) =>
+            CanPlace(cell, ignore != null ? ignore.HalfW : 1f, ignore != null ? ignore.HalfH : 1f, ignore);
 
         public Part PartAt(Vector2 world)
         {
             foreach (var p in Parts)
             {
                 Vector2 d = world - (Vector2)p.transform.position;
-                if (Mathf.Abs(d.x) <= 0.9f && Mathf.Abs(d.y) <= 0.9f) return p;
+                if (Mathf.Abs(d.x) <= p.HalfW - 0.1f && Mathf.Abs(d.y) <= p.HalfH - 0.1f) return p;
             }
             return null;
         }

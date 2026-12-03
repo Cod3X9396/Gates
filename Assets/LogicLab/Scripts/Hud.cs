@@ -25,7 +25,7 @@ namespace LogicLab
         RectTransform _achBanner;
         Text _achText;
         float _achTimer;
-        readonly Queue<Achievements.Info> _achQueue = new Queue<Achievements.Info>();
+        readonly Queue<(string header, string title, string desc)> _achQueue = new Queue<(string, string, string)>();
 
         Button _selectBtn, _deleteBtn, _pauseBtn, _speedBtn, _undoBtn, _redoBtn;
         RectTransform _toolbar;
@@ -36,7 +36,27 @@ namespace LogicLab
 
         // Modals (full-screen dimmers with a box)
         readonly List<GameObject> _modals = new List<GameObject>();
-        GameObject _listModal, _helpModal, _savesModal, _menuModal, _trophyModal, _settingsModal, _promptModal;
+        GameObject _listModal, _helpModal, _savesModal, _menuModal, _trophyModal, _settingsModal, _promptModal, _examplesModal, _chipsModal;
+        Transform _chipsContent, _chipsBuiltin;
+        Text _chipsTitle, _chipsSub, _chipsBuiltinHeader, _chipsUserHeader;
+        Button _chipsMakeBtn;
+
+        // Guide
+        GameObject _guideModal, _chapterModal;
+        Transform _guideList, _chapterActions;
+        Text _guideTitle, _chapterTitle, _chapterBody;
+        Button _chapterPrev, _chapterNext;
+        int _chapterIndex;
+
+        // ROM editor
+        GameObject _romModal;
+        Part _romPart;
+        bool _romUndoRecorded;
+        readonly Image[] _romRows = new Image[Isa.Size];
+        readonly Text[] _romOp = new Text[Isa.Size], _romVal = new Text[Isa.Size], _romBits = new Text[Isa.Size];
+        Button _chipsBtn;
+        ChipDef _pendingChipDelete;
+        Text _listTitle;
         Transform _listContent, _savesContent, _trophyContent;
         Text _trophyTitle, _volumeText, _fullscreenText, _pulsesText;
         Text _promptTitle;
@@ -58,11 +78,11 @@ namespace LogicLab
 
         const string HelpText =
             "<b>BUILDING</b>\n" +
-            "•  Pick a part on the bottom bar (keys <b>1</b>-<b>0</b>, <b>Shift+1</b>-<b>4</b>), then click the board to place it.\n" +
+            "•  Pick a part on the bottom bar (keys <b>1</b>-<b>0</b>, <b>Shift+1</b>-<b>6</b>), then click the board to place it.\n" +
             "•  <b>Wire</b> parts by dragging from a dot on the RIGHT of a part (output) to a dot on the LEFT of another (input).\n" +
             "•  <b>Click a SWITCH</b> to flip it. <b>Hold a BUTTON</b> to press it. <b>Drag</b> a part to move it.\n" +
             "•  <b>Right-click</b> a part or wire to delete it (or use the Delete tool, <b>X</b>).\n" +
-            "•  <b>Double-click</b> a part (or hover it and press <b>L</b>) to give it a label.\n" +
+            "•  <b>Double-click</b> a part (or hover it and press <b>L</b>) to give it a label. Double-click a CLOCK to change its speed, a ROM to program it.\n" +
             "•  <b>Ctrl+Z</b> undo, <b>Ctrl+Y</b> redo.\n\n" +
             "<b>CAMERA</b>   Drag empty space or use <b>WASD</b> / arrows.  <b>Scroll</b> to zoom.  <b>F</b> frames everything.\n\n" +
             "<b>SIMULATION</b>   <b>Space</b> pause   •   <b>.</b> step one tick   •   <b>[</b> / <b>]</b> slower / faster\n\n" +
@@ -72,8 +92,11 @@ namespace LogicLab
             "<b>FUN THINGS TO TRY</b>\n" +
             "•  Wire a NOT gate's output back into its own input: a blinker!  Two NORs in a loop make a memory latch.\n" +
             "•  BUZZERS play a different note depending on how high they sit. Feed them from clocks to make music.\n" +
-            "•  A DISPLAY shows four signals as a hex digit (0-F). Can you build a counter?\n" +
-            "•  Open <b>Challenges</b> to learn how computers are built from gates, and collect all the <b>Trophies</b>.";
+            "•  TOGGLE and MEMORY parts <b>remember</b> a bit. Chain TOGGLEs into a DISPLAY to build a counter!\n" +
+            "•  <b>Guide</b>: build a real computer step by step, unlocking chips as you go. Then program it!\n" +
+            "•  Stuck or curious? Load a ready-made circuit from <b>Examples</b> and take it apart.\n" +
+            "•  <b>CHIPS</b> (<b>C</b>): turn any circuit into one reusable part. Switches become its inputs, lamps its outputs.\n" +
+            "•  Open <b>Challenges</b> to learn how computers are built. Use as few parts as par for a <b>PERFECT</b>.";
 
         void Awake()
         {
@@ -98,6 +121,10 @@ namespace LogicLab
 
             // Modals last so they draw on top. The prompt is last of all: it opens over other modals.
             BuildChallengeList();
+            BuildExamples();
+            BuildChips();
+            BuildGuide();
+            BuildRom();
             BuildSaves();
             BuildTrophies();
             BuildSettings();
@@ -122,6 +149,7 @@ namespace LogicLab
             }
 
             UpdateAchievementBanner();
+            UpdateRomHighlight();
 
             var c = Gm.Circuit;
             _statusText.text = c.Paused
@@ -166,9 +194,14 @@ namespace LogicLab
             var board = Gm.Board;
             SetActiveLook(_selectBtn, board.Tool == Board.ToolMode.Select);
             SetActiveLook(_deleteBtn, board.Tool == Board.ToolMode.Delete);
+            if (_chipsBtn != null)
+            {
+                _chipsBtn.gameObject.SetActive(Gm.Active == null || Gm.Active.AllowedChips.Length > 0);
+                SetActiveLook(_chipsBtn, board.Tool == Board.ToolMode.Place && board.PlaceType == PartType.Chip);
+            }
             foreach (var kv in _partButtons)
             {
-                bool allowed = Gm.IsAllowed(kv.Key) && (Gm.Active == null || PartInfo.IsGate(kv.Key));
+                bool allowed = Gm.IsAllowed(kv.Key) && (Gm.Active == null || PartInfo.IsGate(kv.Key) || PartInfo.IsMemory(kv.Key));
                 kv.Value.gameObject.SetActive(allowed);
                 SetActiveLook(kv.Value, board.Tool == Board.ToolMode.Place && board.PlaceType == kv.Key);
             }
@@ -187,9 +220,11 @@ namespace LogicLab
             {
                 _chTitle.text = ch.Name + (ch.Solved ? "  <color=#5CFF94>(solved)</color>" : "");
                 _chDesc.text = ch.Description;
-                _chAllowed.text = "Allowed gates: " + ch.AllowedText();
-                _chTable.text = "<b>Goal</b>\n" + ch.TruthTable();
-                _chResult.text = "Flip the switches to try it out, then press <b>Run Test</b> (T).";
+                _chAllowed.text = "Allowed: " + ch.AllowedText() + $"   <color=#9AA3B5>Par: {ch.Par} parts</color>";
+                _chTable.text = ch.IsTimed ? "<b>Goal, step by step</b>\n" + ch.Goal() : "<b>Goal</b>\n" + ch.Goal();
+                _chResult.text = ch.IsTimed
+                    ? "Flip the switches in this order to try it, then press <b>Run Test</b> (T)."
+                    : "Flip the switches to try it out, then press <b>Run Test</b> (T).";
             }
             if (_savesModal != null && _savesModal.activeSelf) RebuildSaves();
             RefreshToolbar();
@@ -249,7 +284,10 @@ namespace LogicLab
             Invoke(nameof(RefreshSettings), 0.2f);
         }
 
-        public void ShowAchievement(Achievements.Info info) => _achQueue.Enqueue(info);
+        public void ShowAchievement(Achievements.Info info) => ShowBanner("TROPHY UNLOCKED", info.Title, info.Description);
+
+        /// <summary>The gold banner that slides down from the top (trophies, new chips).</summary>
+        public void ShowBanner(string header, string title, string description) => _achQueue.Enqueue((header, title, description));
 
         // ---------------------------------------------------------------- canvas, bars
 
@@ -290,7 +328,10 @@ namespace LogicLab
             h.childControlWidth = h.childControlHeight = true;
             h.childForceExpandWidth = h.childForceExpandHeight = false;
 
+            var guide = Btn(row.transform, "<b>Guide</b>", OpenGuide, 110, 52);
+            guide.GetComponent<Image>().color = new Color(0.55f, 0.43f, 0.12f);
             Btn(row.transform, "Challenges", OpenChallengeList, 150, 52);
+            Btn(row.transform, "Examples", OpenExamples, 130, 52);
             Btn(row.transform, "Saves", OpenSaves, 100, 52);
             Btn(row.transform, "Trophies", OpenTrophies, 120, 52);
             Btn(row.transform, "Clear", () => Gm.ClearBoard(), 90, 52);
@@ -324,7 +365,7 @@ namespace LogicLab
 
             for (int i = 0; i < PartInfo.All.Length; i++)
             {
-                if (i == 0 || i == 3 || i == 10)
+                if (i == 0 || i == 3 || i == 10 || i == 14)
                 {
                     var gap = UIObj("Gap", bar.transform);
                     gap.AddComponent<LayoutElement>().preferredWidth = 8;
@@ -332,7 +373,7 @@ namespace LogicLab
                 var type = PartInfo.All[i];
                 string key = i < 9 ? (i + 1).ToString() : i == 9 ? "0" : "Shift+" + (i - 9);
                 string name = PartInfo.Name(type);
-                int size = name.Length > 6 ? 15 : name.Length > 4 ? 17 : 19;
+                int size = name.Length > 5 ? 15 : name.Length > 4 ? 17 : 19;
                 var b = Btn(bar.transform, $"<size={size}>{name}</size>\n<size=13><color=#8A93A6>{key}</color></size>",
                     () => Gm.Board.SetTool(Board.ToolMode.Place, type), 82, 72, 19);
                 // a coloured strip matching the part
@@ -341,6 +382,13 @@ namespace LogicLab
                 Place(strip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(62, 6));
                 _partButtons[type] = b;
             }
+
+            var chipGap = UIObj("Gap", bar.transform);
+            chipGap.AddComponent<LayoutElement>().preferredWidth = 8;
+            _chipsBtn = Btn(bar.transform, "<size=17><b>CHIPS</b></size>\n<size=13><color=#8A93A6>C</color></size>", OpenChips, 82, 72, 19);
+            var chipStrip = Panel(_chipsBtn.transform, "Strip", new Color(0.55f, 0.75f, 1f));
+            chipStrip.raycastTarget = false;
+            Place(chipStrip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(62, 6));
         }
 
         void BuildChallengePanel()
@@ -389,7 +437,7 @@ namespace LogicLab
             if (_achTimer <= 0f && _achQueue.Count > 0)
             {
                 var a = _achQueue.Dequeue();
-                _achText.text = $"<color=#FFD24D><b>TROPHY UNLOCKED:  {a.Title}</b></color>\n<size=18>{a.Description}</size>";
+                _achText.text = $"<color=#FFD24D><b>{a.header}:  {a.title}</b></color>\n<size=18>{a.desc}</size>";
                 _achTimer = 4f;
             }
             float shown = 0f;
@@ -409,40 +457,447 @@ namespace LogicLab
 
         void BuildChallengeList()
         {
-            _listModal = Modal("ChallengeList", 640, out var box);
-            Title(box, "CHALLENGES");
-            Sub(box, "Each puzzle gives you input switches and output lamps.\nBuild the circuit in between.");
+            _listModal = Modal("ChallengeList", 960, out var box);
+            _listTitle = Title(box, "CHALLENGES");
+            Sub(box, "Each puzzle gives you input switches and output lamps. Build the circuit in between.\n" +
+                     "Puzzles 13-18 are <b>timed</b>: the circuit has to remember. Use as few parts as par for a <color=#FFD24D>PERFECT</color>.");
 
             var content = UIObj("List", box);
             var grid = content.AddComponent<GridLayoutGroup>();
-            grid.cellSize = new Vector2(290, 66);
-            grid.spacing = new Vector2(10, 10);
+            grid.cellSize = new Vector2(295, 64);
+            grid.spacing = new Vector2(10, 8);
             grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
-            grid.constraintCount = 2;
+            grid.constraintCount = 3;
             grid.childAlignment = TextAnchor.UpperCenter;
             content.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
             _listContent = content.transform;
 
-            Btn(box, "Close", () => _listModal.SetActive(false), 590, 50);
+            Btn(box, "Close", () => _listModal.SetActive(false), 905, 50);
         }
 
         void OpenChallengeList()
         {
             foreach (Transform child in _listContent) Destroy(child.gameObject);
+            int solved = 0, perfect = 0;
             foreach (var ch in Challenges.All)
             {
                 var c = ch;
-                int best = PlayerPrefs.GetInt("best_" + c.Id, -1);
-                string mark = c.Solved ? $"\n<size=15><color=#5CFF94>solved - best: {best} gates</color></size>" : "";
+                if (c.Solved) solved++;
+                if (c.Perfect) perfect++;
+                string mark = c.Perfect ? $"\n<size=15><color=#FFD24D>PERFECT - {c.Best} parts (par {c.Par})</color></size>"
+                            : c.Solved ? $"\n<size=15><color=#5CFF94>solved - best {c.Best} (par {c.Par})</color></size>"
+                            : $"\n<size=15><color=#6B7489>par {c.Par}{(c.IsTimed ? "  -  timed" : "")}</color></size>";
                 var b = Btn(_listContent, c.Name + mark, () =>
                 {
                     _listModal.SetActive(false);
                     Gm.StartChallenge(c);
-                }, 290, 66, 20);
+                }, 295, 64, 19);
                 b.GetComponentInChildren<Text>().alignment = TextAnchor.MiddleLeft;
                 b.GetComponentInChildren<Text>().rectTransform.offsetMin = new Vector2(16, 0);
             }
+            _listTitle.text = $"CHALLENGES  <color=#5CFF94>{solved}/{Challenges.All.Length}</color>  <color=#FFD24D>{perfect} perfect</color>";
             ShowModal(_listModal);
+        }
+
+        // ---------------------------------------------------------------- examples
+
+        void BuildExamples()
+        {
+            _examplesModal = Modal("Examples", 900, out var box);
+            Title(box, "EXAMPLE CIRCUITS");
+            Sub(box, "Load one to see how it works, then change it. It replaces the board, but Ctrl+Z brings yours back.");
+            foreach (var ex in Examples.All)
+            {
+                var e = ex;
+                var b = Btn(box, $"<b>{e.Name}</b>\n<size=16><color=#9AA3B5>{e.Description}</color></size>", () =>
+                {
+                    _examplesModal.SetActive(false);
+                    Gm.LoadExample(e);
+                }, 850, 78, 21);
+                var t = b.GetComponentInChildren<Text>();
+                t.alignment = TextAnchor.MiddleLeft;
+                t.rectTransform.offsetMin = new Vector2(18, 4);
+                t.rectTransform.offsetMax = new Vector2(-18, -4);
+            }
+            Btn(box, "Close", () => _examplesModal.SetActive(false), 850, 50);
+        }
+
+        public void OpenExamples() => ShowModal(_examplesModal);
+
+        // ---------------------------------------------------------------- chips
+
+        void BuildChips()
+        {
+            _chipsModal = Modal("Chips", 1000, out var box);
+            _chipsTitle = Title(box, "CHIPS");
+            _chipsSub = Label(box, "", 18, Art.TextDim, TextAnchor.MiddleCenter);
+            _chipsMakeBtn = Btn(box, "<b>Make chip from this board</b>", AskMakeChip, 950, 52, 22);
+            _chipsMakeBtn.GetComponent<Image>().color = new Color(0.2f, 0.55f, 0.35f);
+
+            _chipsBuiltinHeader = Label(box, "", 19, new Color(1f, 0.85f, 0.5f), TextAnchor.MiddleLeft, FontStyle.Bold);
+            _chipsBuiltin = ChipGrid(box);
+            _chipsUserHeader = Label(box, "", 19, new Color(1f, 0.85f, 0.5f), TextAnchor.MiddleLeft, FontStyle.Bold);
+            _chipsContent = ChipGrid(box);
+
+            Btn(box, "Close", () => _chipsModal.SetActive(false), 950, 48);
+        }
+
+        static Transform ChipGrid(Transform box)
+        {
+            var content = UIObj("Grid", box);
+            var grid = content.AddComponent<GridLayoutGroup>();
+            grid.cellSize = new Vector2(470, 54);
+            grid.spacing = new Vector2(10, 6);
+            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grid.constraintCount = 2;
+            grid.childAlignment = TextAnchor.UpperCenter;
+            content.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            return content.transform;
+        }
+
+        public void OpenChips()
+        {
+            if (Gm.Active != null && Gm.Active.AllowedChips.Length == 0)
+            {
+                Toast("This challenge wants you to build from gates. No chips here!", Art.Danger);
+                Sfx.Play("error");
+                return;
+            }
+            _pendingChipDelete = null;
+            RebuildChips();
+            ShowModal(_chipsModal);
+        }
+
+        /// <summary>One chip in the list: a coloured strip, its name and pins, then buttons.</summary>
+        Transform ChipCell(Transform grid, ChipDef def, string info)
+        {
+            var bg = Panel(grid, "Chip", new Color(0.08f, 0.09f, 0.12f));
+            var h = bg.gameObject.AddComponent<HorizontalLayoutGroup>();
+            h.padding = new RectOffset(0, 6, 3, 3);
+            h.spacing = 6;
+            h.childAlignment = TextAnchor.MiddleLeft;
+            h.childControlWidth = h.childControlHeight = true;
+            h.childForceExpandWidth = h.childForceExpandHeight = false;
+            var swatch = Panel(bg.transform, "Swatch", def.Color);
+            swatch.raycastTarget = false;
+            var le = swatch.gameObject.AddComponent<LayoutElement>();
+            le.preferredWidth = 10;
+            le.preferredHeight = 48;
+            var t = Label(bg.transform, info, 19, Art.TextColor, TextAnchor.MiddleLeft);
+            t.horizontalOverflow = HorizontalWrapMode.Wrap;
+            var tle = t.gameObject.AddComponent<LayoutElement>();
+            tle.flexibleWidth = 1;
+            tle.preferredHeight = 48;
+            return bg.transform;
+        }
+
+        void RebuildChips()
+        {
+            foreach (Transform child in _chipsBuiltin) Destroy(child.gameObject);
+            foreach (Transform child in _chipsContent) Destroy(child.gameObject);
+            var ch = Gm.Active;
+            bool sandbox = ch == null;
+
+            _chipsSub.text = sandbox
+                ? "Like a function in code: build a circuit once, then reuse it as one part.\n" +
+                  "Its <b>SWITCHES</b> become the chip's inputs and its <b>LAMPS</b> its outputs (top to bottom). Label them to name the pins."
+                : $"Chips you may use in \"{Escape(ch.Name)}\":";
+            _chipsMakeBtn.gameObject.SetActive(sandbox);
+            _chipsUserHeader.gameObject.SetActive(sandbox);
+            _chipsContent.gameObject.SetActive(sandbox);
+
+            int unlocked = 0;
+            foreach (var e in Builtins.All)
+            {
+                var entry = e;
+                if (!sandbox && !ch.IsAllowedChip(e.Def.name)) continue;
+                bool open = !sandbox || Builtins.IsUnlocked(e);
+                if (Builtins.IsUnlocked(e)) unlocked++;
+                string info = open
+                    ? $"<b>{e.Def.name}</b>\n<size=14><color=#9AA3B5>{e.Summary}</color></size>"
+                    : $"<color=#6B7489><b>{e.Def.name}</b>  (locked)\n<size=14>{Builtins.UnlockHint(e)}</size></color>";
+                var cell = ChipCell(_chipsBuiltin, e.Def, info);
+                if (open)
+                {
+                    var place = Btn(cell, "Place", () => { _chipsModal.SetActive(false); Gm.Board.SetChipTool(entry.Def); }, 74, 44, 18);
+                    place.GetComponent<Image>().color = new Color(0.25f, 0.45f, 0.8f);
+                }
+                // Looking inside is always allowed: it's how you learn. Placing needs the unlock.
+                if (sandbox) Btn(cell, "Inside", () => { _chipsModal.SetActive(false); Gm.EditChip(entry.Def); }, 74, 44, 18);
+            }
+            _chipsBuiltinHeader.text = sandbox
+                ? $"BUILT-IN CHIPS  <color=#9AA3B5>{unlocked} / {Builtins.All.Count} unlocked. Unlock them in the Guide; \"Inside\" shows how they work.</color>"
+                : "";
+            _chipsBuiltinHeader.gameObject.SetActive(sandbox);
+
+            if (!sandbox) { _chipsTitle.text = "CHIPS"; return; }
+
+            var all = Chips.All;
+            _chipsTitle.text = "CHIPS";
+            _chipsUserHeader.text = $"YOUR CHIPS  <color=#9AA3B5>{all.Count} / {Chips.MaxChips}</color>";
+            if (all.Count == 0)
+            {
+                var hint = Label(_chipsContent, "<color=#6B7489>None yet. Build something (like a half adder), then Make chip!</color>", 17, Art.TextDim, TextAnchor.MiddleCenter);
+                hint.horizontalOverflow = HorizontalWrapMode.Wrap;
+                return;
+            }
+            foreach (var chip in all)
+            {
+                var def = chip;
+                var cell = ChipCell(_chipsContent, def,
+                    $"<b>{Escape(def.name)}</b>\n<size=14><color=#9AA3B5>{def.inputs.Length} in, {def.outputs.Length} out</color></size>");
+                var place = Btn(cell, "Place", () => { _chipsModal.SetActive(false); Gm.Board.SetChipTool(def); }, 70, 44, 18);
+                place.GetComponent<Image>().color = new Color(0.25f, 0.45f, 0.8f);
+                Btn(cell, "Edit", () => { _chipsModal.SetActive(false); Gm.EditChip(def); }, 58, 44, 18);
+                bool confirming = _pendingChipDelete == def;
+                var del = Btn(cell, confirming ? "Sure?" : "Del", () =>
+                {
+                    if (_pendingChipDelete != def)
+                    {
+                        _pendingChipDelete = def;
+                        var users = Chips.UsedBy(def);
+                        if (users.Count > 0) Toast($"Careful: {Escape(string.Join(", ", users))} use(s) this chip and will stop working. Click again to delete.", Art.Danger);
+                        else Toast("Click again to delete. Saved boards that use it will lose it.");
+                    }
+                    else
+                    {
+                        _pendingChipDelete = null;
+                        Gm.DeleteChip(def);
+                    }
+                    RebuildChips();
+                }, 62, 44, 18);
+                if (confirming) del.GetComponent<Image>().color = new Color(0.6f, 0.2f, 0.22f);
+            }
+        }
+
+        void AskMakeChip()
+        {
+            string suggestion = Gm.EditingChip ?? "";
+            Prompt("Name your chip (e.g. Half Adder)", suggestion, $"Up to {Chips.MaxNameLength} letters. Same name = replace it.", name => Gm.MakeChip(name));
+        }
+
+        // ---------------------------------------------------------------- the guide
+
+        void BuildGuide()
+        {
+            _guideModal = Modal("Guide", 900, out var box);
+            _guideTitle = Title(box, "BUILD A COMPUTER");
+            Sub(box, "From a single gate to a working computer, one step at a time. Each chapter explains an idea, then you build it.");
+            var content = UIObj("Chapters", box);
+            var v = content.AddComponent<VerticalLayoutGroup>();
+            v.spacing = 5;
+            v.childControlWidth = v.childControlHeight = true;
+            v.childForceExpandWidth = true;
+            v.childForceExpandHeight = false;
+            content.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            _guideList = content.transform;
+            Btn(box, "Close", () => _guideModal.SetActive(false), 850, 48);
+
+            _chapterModal = Modal("Chapter", 1120, out var cbox);
+            _chapterTitle = Title(cbox, "");
+            _chapterBody = Label(cbox, "", 21, Art.TextColor, TextAnchor.UpperLeft);
+            var actions = UIObj("Actions", cbox);
+            var av = actions.AddComponent<VerticalLayoutGroup>();
+            av.spacing = 6;
+            av.childControlWidth = av.childControlHeight = true;
+            av.childForceExpandWidth = true;
+            av.childForceExpandHeight = false;
+            actions.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            _chapterActions = actions.transform;
+            var nav = Row(cbox);
+            Btn(nav, "< All chapters", OpenGuide, 220, 48);
+            _chapterPrev = Btn(nav, "< Previous", () => OpenChapter(_chapterIndex - 1), 180, 48);
+            _chapterNext = Btn(nav, "Next >", () => OpenChapter(_chapterIndex + 1), 180, 48);
+            Btn(nav, "Close", () => _chapterModal.SetActive(false), 160, 48);
+        }
+
+        public void OpenGuide()
+        {
+            foreach (Transform child in _guideList) Destroy(child.gameObject);
+            int next = Guide.NextIndex;
+            for (int i = 0; i < Guide.All.Length; i++)
+            {
+                int index = i;
+                var ch = Guide.All[i];
+                bool done = Guide.IsDone(ch);
+                string status = done ? "<color=#5CFF94>DONE</color>" : i == next ? "<color=#FFD24D>NEXT</color>" : "";
+                var b = Btn(_guideList, $"{ch.Title}", () => OpenChapter(index), 850, 44, 21);
+                var t = b.GetComponentInChildren<Text>();
+                t.alignment = TextAnchor.MiddleLeft;
+                t.rectTransform.offsetMin = new Vector2(18, 0);
+                var st = Label(b.transform, status, 17, Art.TextColor, TextAnchor.MiddleRight, FontStyle.Bold);
+                Stretch(st.rectTransform, 4);
+                st.rectTransform.offsetMax = new Vector2(-18, 0);
+                if (i == next && !done) b.GetComponent<Image>().color = new Color(0.27f, 0.25f, 0.14f);
+            }
+            _guideTitle.text = $"BUILD A COMPUTER  <color=#FFD24D>{Guide.DoneCount} / {Guide.Countable}</color>";
+            ShowModal(_guideModal);
+        }
+
+        public void OpenChapter(int index)
+        {
+            index = Mathf.Clamp(index, 0, Guide.All.Length - 1);
+            _chapterIndex = index;
+            var ch = Guide.All[index];
+            _chapterTitle.text = ch.Title + (Guide.IsDone(ch) ? "  <color=#5CFF94>(done)</color>" : "");
+            _chapterBody.text = ch.Body;
+            foreach (Transform child in _chapterActions) Destroy(child.gameObject);
+            foreach (var action in ch.Actions) AddChapterAction(action);
+            _chapterPrev.interactable = index > 0;
+            _chapterNext.interactable = index < Guide.All.Length - 1;
+            ShowModal(_chapterModal);
+        }
+
+        void AddChapterAction(string action)
+        {
+            int colon = action.IndexOf(':');
+            string kind = colon < 0 ? action : action.Substring(0, colon);
+            string arg = colon < 0 ? "" : action.Substring(colon + 1);
+            switch (kind)
+            {
+                case "challenge":
+                    Challenge c = null;
+                    foreach (var x in Challenges.All) if (x.Id == arg) c = x;
+                    if (c == null) return;
+                    var row = Row(_chapterActions);
+                    var b = Btn(row, $"Build it:  <b>{c.Name}</b>", () => { CloseModals(); Gm.StartChallenge(c); }, 640, 48);
+                    b.GetComponent<Image>().color = new Color(0.2f, 0.4f, 0.3f);
+                    Label(row, c.Perfect ? "<color=#FFD24D>PERFECT</color>" : c.Solved ? "<color=#5CFF94>solved</color>" : "<color=#6B7489>not solved yet</color>",
+                        19, Art.TextColor, TextAnchor.MiddleLeft);
+                    break;
+                case "example":
+                    var ex = Examples.Find(arg);
+                    if (ex == null) return;
+                    var eb = Btn(_chapterActions, $"Load the <b>{ex.Name}</b> (replaces the board; Ctrl+Z brings yours back)", () => { CloseModals(); Gm.LoadExample(ex); }, 1060, 48);
+                    eb.GetComponent<Image>().color = new Color(0.25f, 0.4f, 0.65f);
+                    break;
+                case "rom":
+                    Btn(_chapterActions, "Write the program (opens the ROM on the board)", () =>
+                    {
+                        var rom = Gm.FindRom();
+                        if (rom == null) { Toast("No ROM on the board yet. Load the computer first!", Art.Danger); Sfx.Play("error"); }
+                        else OpenRom(rom);
+                    }, 1060, 48);
+                    break;
+                case "puzzle":
+                    var p = ProgramPuzzle.Find(arg);
+                    if (p == null) return;
+                    var prow = Row(_chapterActions);
+                    var lbl = Label(prow, $"{(p.Solved ? "<color=#5CFF94>SOLVED</color>  " : "")}<b>{p.Name}</b>: <color=#9AA3B5>{p.Description}</color>", 18, Art.TextColor, TextAnchor.MiddleLeft);
+                    lbl.gameObject.AddComponent<LayoutElement>().preferredWidth = 900;
+                    int keep = _chapterIndex;
+                    Btn(prow, "Check", () => { Gm.CheckProgram(p); OpenChapter(keep); }, 140, 44);
+                    break;
+            }
+        }
+
+        // ---------------------------------------------------------------- ROM program editor
+
+        void BuildRom()
+        {
+            _romModal = Modal("Rom", 1100, out var box);
+            Title(box, "PROGRAM (ROM)");
+            Sub(box, "The computer starts at line 0 and runs one line per clock tick. The green line is the one running now.\n" +
+                     "<b>LDI n</b>: A = n      <b>ADD n</b>: A = A + n      <b>OUT</b>: show A on OUT      <b>JMP n</b>: go to line n");
+            var content = UIObj("Lines", box);
+            var grid = content.AddComponent<GridLayoutGroup>();
+            grid.cellSize = new Vector2(515, 44);
+            grid.spacing = new Vector2(16, 5);
+            grid.startAxis = GridLayoutGroup.Axis.Vertical;
+            grid.constraint = GridLayoutGroup.Constraint.FixedRowCount;
+            grid.constraintCount = 8;
+            grid.childAlignment = TextAnchor.UpperCenter;
+            content.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            for (int i = 0; i < Isa.Size; i++)
+            {
+                int line = i;
+                var bg = Panel(content.transform, "Line", new Color(0.08f, 0.09f, 0.12f));
+                _romRows[i] = bg;
+                var h = bg.gameObject.AddComponent<HorizontalLayoutGroup>();
+                h.padding = new RectOffset(10, 8, 2, 2);
+                h.spacing = 6;
+                h.childAlignment = TextAnchor.MiddleLeft;
+                h.childControlWidth = h.childControlHeight = true;
+                h.childForceExpandWidth = h.childForceExpandHeight = false;
+                var num = Label(bg.transform, line.ToString(), 20, Art.TextDim, TextAnchor.MiddleLeft, FontStyle.Bold);
+                num.gameObject.AddComponent<LayoutElement>().preferredWidth = 34;
+                var op = Btn(bg.transform, "LDI", () => RomEdit(line, w => Isa.Make(Isa.Op(w) + 1, Isa.N(w))), 92, 38, 20);
+                _romOp[i] = op.GetComponentInChildren<Text>();
+                Btn(bg.transform, "-", () => RomEdit(line, w => Isa.Make(Isa.Op(w), Isa.N(w) - 1)), 40, 38, 24);
+                var val = Label(bg.transform, "0", 21, Art.TextColor, TextAnchor.MiddleCenter, FontStyle.Bold);
+                val.gameObject.AddComponent<LayoutElement>().preferredWidth = 44;
+                _romVal[i] = val;
+                Btn(bg.transform, "+", () => RomEdit(line, w => Isa.Make(Isa.Op(w), Isa.N(w) + 1)), 40, 38, 24);
+                var bits = Label(bg.transform, "", 16, Art.TextDim, TextAnchor.MiddleLeft);
+                bits.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
+                _romBits[i] = bits;
+            }
+
+            var row = Row(box);
+            Btn(row, "Sample: count up", () => RomSet(Isa.CountUp()), 260, 48);
+            Btn(row, "Clear all", () => RomSet(new int[Isa.Size]), 200, 48);
+            var close = Btn(row, "Done", () => _romModal.SetActive(false), 260, 48);
+            close.GetComponent<Image>().color = new Color(0.2f, 0.55f, 0.35f);
+        }
+
+        public void OpenRom(Part rom)
+        {
+            _romPart = rom;
+            _romUndoRecorded = false; // set on the first edit; closing after an edit restarts the computer
+            RefreshRom();
+            ShowModal(_romModal);
+        }
+
+        void RomEdit(int line, Func<int, int> change)
+        {
+            if (_romPart == null) { _romModal.SetActive(false); return; }
+            if (!_romUndoRecorded) { Gm.RecordUndo(); _romUndoRecorded = true; }
+            _romPart.Program[line] = change(_romPart.Program[line]) & 63;
+            Sfx.Play("click", 0.3f);
+            RefreshRom();
+        }
+
+        void RomSet(int[] program)
+        {
+            if (_romPart == null) { _romModal.SetActive(false); return; }
+            if (!_romUndoRecorded) { Gm.RecordUndo(); _romUndoRecorded = true; }
+            for (int i = 0; i < Isa.Size; i++) _romPart.Program[i] = program[i] & 63;
+            RefreshRom();
+        }
+
+        void RefreshRom()
+        {
+            if (_romPart == null) return;
+            for (int i = 0; i < Isa.Size; i++)
+            {
+                int w = _romPart.Program[i];
+                int op = Isa.Op(w);
+                _romOp[i].text = Isa.Names[op];
+                _romVal[i].text = Isa.UsesN(op) ? Isa.N(w).ToString() : "-";
+                string bin = System.Convert.ToString(w, 2).PadLeft(6, '0');
+                _romBits[i].text = $"{bin.Substring(0, 2)} {bin.Substring(2)}";
+            }
+        }
+
+        void UpdateRomHighlight()
+        {
+            if (_romModal == null) return;
+            if (!_romModal.activeSelf)
+            {
+                // Closed after an edit: restart the computer so it runs the new program from line 0.
+                if (_romUndoRecorded && _romPart != null)
+                {
+                    _romUndoRecorded = false;
+                    foreach (var p in Gm.Circuit.Parts) p.PowerOn();
+                    Toast("Program saved. The computer restarts from line 0.", Art.SignalOn);
+                }
+                return;
+            }
+            if (_romPart == null) { _romModal.SetActive(false); return; } // the board was replaced (undo, load)
+            int addr = _romPart.RomAddress;
+            for (int i = 0; i < Isa.Size; i++)
+                _romRows[i].color = i == addr ? new Color(0.14f, 0.32f, 0.22f) : new Color(0.08f, 0.09f, 0.12f);
         }
 
         // ---------------------------------------------------------------- save slots
@@ -606,9 +1061,12 @@ namespace LogicLab
             Title(box, "LOGIC LAB");
             void Item(string text, UnityAction action) => Btn(box, text, action, 430, 56, 24);
             Item("Resume", () => _menuModal.SetActive(false));
+            Item("Guide: build a computer", OpenGuide);
             Item("New empty circuit", () => { _menuModal.SetActive(false); Gm.NewCircuit(); });
             Item("Saved circuits", OpenSaves);
             Item("Challenges", OpenChallengeList);
+            Item("Example circuits", OpenExamples);
+            Item("My chips", OpenChips);
             Item("Trophies", OpenTrophies);
             Item("Settings", OpenSettings);
             Item("How to play", () => SetHelpVisible(true));
@@ -624,10 +1082,10 @@ namespace LogicLab
             _trophyTitle = Title(box, "TROPHIES");
             var content = UIObj("List", box);
             var grid = content.AddComponent<GridLayoutGroup>();
-            grid.cellSize = new Vector2(445, 74);
-            grid.spacing = new Vector2(10, 8);
+            grid.cellSize = new Vector2(296, 80);
+            grid.spacing = new Vector2(8, 8);
             grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
-            grid.constraintCount = 2;
+            grid.constraintCount = 3;
             grid.childAlignment = TextAnchor.UpperCenter;
             content.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
             _trophyContent = content.transform;
@@ -642,10 +1100,10 @@ namespace LogicLab
                 bool got = Achievements.IsUnlocked(a.Id);
                 var bg = Panel(_trophyContent, "Trophy", got ? new Color(0.3f, 0.24f, 0.08f) : new Color(0.08f, 0.09f, 0.12f));
                 var t = Label(bg.transform,
-                    got ? $"<color=#FFD24D><b>{a.Title}</b>  <size=15>UNLOCKED</size></color>\n<size=16>{a.Description}</size>"
-                        : $"<color=#8A93A6><b>{a.Title}</b></color>\n<size=16><color=#6B7489>{a.Description}</color></size>",
-                    21, Art.TextColor, TextAnchor.MiddleLeft);
-                Stretch(t.rectTransform, 14);
+                    got ? $"<color=#FFD24D><b>{a.Title}</b></color>\n<size=15>{a.Description}</size>"
+                        : $"<color=#8A93A6><b>{a.Title}</b></color>\n<size=15><color=#6B7489>{a.Description}</color></size>",
+                    19, Art.TextColor, TextAnchor.MiddleLeft);
+                Stretch(t.rectTransform, 10);
             }
             _trophyTitle.text = $"TROPHIES  <color=#FFD24D>{Achievements.UnlockedCount} / {Achievements.All.Length}</color>";
             ShowModal(_trophyModal);

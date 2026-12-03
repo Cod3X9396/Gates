@@ -14,6 +14,8 @@ namespace LogicLab
 
         public ToolMode Tool { get; private set; } = ToolMode.Select;
         public PartType PlaceType { get; private set; } = PartType.And;
+        /// <summary>The chip being placed, when PlaceType is Chip.</summary>
+        public ChipDef PlaceChip { get; private set; }
         public string HoverInfo { get; private set; } = "";
 
         enum Drag { None, Wire, Move, Pan }
@@ -98,6 +100,30 @@ namespace LogicLab
             Tool = tool;
             if (tool == ToolMode.Place) PlaceType = type;
             Gm.Hud.RefreshToolbar();
+        }
+
+        /// <summary>Picks one of your chips to place.</summary>
+        public void SetChipTool(ChipDef def)
+        {
+            if (def == null) return;
+            if (Gm.Active != null && !Gm.Active.IsAllowedChip(def.name))
+            {
+                Gm.Hud.Toast($"The {def.name} chip isn't allowed in this challenge.", Art.Danger);
+                Sfx.Play("error");
+                return;
+            }
+            var builtin = Builtins.Get(def.name);
+            if (Gm.Active == null && builtin != null && builtin.Def == def && !Builtins.IsUnlocked(builtin))
+            {
+                Gm.Hud.Toast($"{def.name} is locked. {Builtins.UnlockHint(builtin)}.", Art.Danger);
+                Sfx.Play("error");
+                return;
+            }
+            PlaceChip = def;
+            Tool = ToolMode.Place;
+            PlaceType = PartType.Chip;
+            Gm.Hud.RefreshToolbar();
+            Gm.Hud.Toast($"Placing chip \"{Hud.Escape(def.name)}\". Click the board. (Esc to stop)");
         }
 
         void Update()
@@ -195,6 +221,7 @@ namespace LogicLab
             if (Input.GetKeyDown(KeyCode.F9)) hud.OpenSaves();
             if (Input.GetKeyDown(KeyCode.F) || Input.GetKeyDown(KeyCode.Home)) FrameAll();
             if (Input.GetKeyDown(KeyCode.L) && _hoverPart != null) AskLabel(_hoverPart);
+            if (Input.GetKeyDown(KeyCode.C)) hud.OpenChips();
 
             Vector3 move = Vector3.zero;
             if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) move.y += 1;
@@ -208,7 +235,7 @@ namespace LogicLab
         {
             if (part == null) return;
             if (part.Locked) { Gm.Hud.Toast("Challenge inputs and outputs keep their names."); return; }
-            Gm.Hud.Prompt($"Label this {PartInfo.Name(part.Type)}", part.Label ?? "", "Leave empty to remove the label", text =>
+            Gm.Hud.Prompt($"Label this {part.DisplayName}", part.Label ?? "", "Leave empty to remove the label", text =>
             {
                 if (part == null) return;
                 Gm.RecordUndo();
@@ -374,7 +401,15 @@ namespace LogicLab
                                 if (_lastClickPart == _movePart && Time.unscaledTime - _lastClickTime < 0.35f)
                                 {
                                     _lastClickPart = null;
-                                    AskLabel(_movePart);
+                                    if (_movePart.Type == PartType.Rom) Gm.Hud.OpenRom(_movePart);
+                                    else if (_movePart.Type == PartType.Clock)
+                                    {
+                                        Gm.RecordUndo();
+                                        _movePart.CycleClockSpeed();
+                                        Gm.Hud.Toast($"Clock speed: {Part.ClockSpeedNames[_movePart.Param]}  (L to label it)");
+                                        Sfx.Play("click");
+                                    }
+                                    else AskLabel(_movePart);
                                 }
                                 else
                                 {
@@ -409,16 +444,23 @@ namespace LogicLab
                 return;
             }
             var cell = Snap(mouse);
-            if (!Circuit.CanPlace(cell))
+            bool chip = PlaceType == PartType.Chip;
+            if (chip && (PlaceChip == null || Chips.Find(PlaceChip.name) != PlaceChip)) { SetTool(ToolMode.Select); return; } // deleted or replaced
+            if (!Circuit.CanPlace(cell, PlaceHalfW, PlaceHalfH))
             {
                 Sfx.Play("error", 0.4f);
                 return;
             }
             Gm.RecordUndo();
-            Circuit.AddPart(PlaceType, cell);
+            Circuit.AddPart(PlaceType, cell, 0, true, chip ? PlaceChip : null);
             Sfx.Play("place");
             Achievements.OnPartPlaced(PlaceType, Circuit.Parts.Count);
+            if (chip) Achievements.OnChipPlaced(PlaceChip);
         }
+
+        float PlaceHalfW => PlaceType == PartType.Chip && PlaceChip != null ? Part.ChipHalfW : PartInfo.HalfSize(PlaceType).x;
+        float PlaceHalfH => PlaceType == PartType.Chip && PlaceChip != null ? Part.ChipHalfH(PlaceChip) : PartInfo.HalfSize(PlaceType).y;
+
 
         bool DeleteAt(Vector3 mouse)
         {
@@ -547,7 +589,7 @@ namespace LogicLab
             if (pin != null)
             {
                 string side = pin.IsInput ? "Input" : "Output";
-                string pinName = PartInfo.PinName(pin.Owner.Type, pin.IsInput, pin.Index);
+                string pinName = pin.Owner.PinName(pin.IsInput, pin.Index);
                 if (pinName.Length > 0) side += " " + pinName;
                 HoverInfo = $"{side} of {PartInfo.Name(pin.Owner.Type)}  ({(pin.Value ? "ON" : "OFF")}) - drag to wire it";
             }
@@ -556,7 +598,10 @@ namespace LogicLab
                 string extra = part.Locked ? "  [fixed]" : "";
                 string label = string.IsNullOrEmpty(part.Label) ? "" : $" \"{part.Label}\"";
                 string tip = part.Locked ? "" : "   <color=#6B7489>(double-click or L to label)</color>";
-                HoverInfo = $"{PartInfo.Name(part.Type)}{label}: {PartInfo.Hint(part.Type)}{extra}{tip}";
+                string hint = part.Type == PartType.Chip
+                    ? $"your own chip, {part.Inputs.Length} in / {part.Outputs.Length} out. Open CHIPS (C) to edit it."
+                    : PartInfo.Hint(part.Type);
+                HoverInfo = $"{part.DisplayName}{label}: {hint}{extra}{tip}";
             }
             else if (wire != null)
             {
@@ -578,14 +623,17 @@ namespace LogicLab
 
             var cell = Snap(mouse);
             go.transform.position = new Vector3(cell.x, cell.y, 0);
-            bool ok = Circuit.CanPlace(cell);
+            bool ok = Circuit.CanPlace(cell, PlaceHalfW, PlaceHalfH);
+            _ghost.size = new Vector2(PlaceHalfW * 2f - 0.2f, PlaceHalfH * 2f - 0.2f);
             // Lightened so dark parts (like DISPLAY) still show up on the dark board.
-            var c = ok ? Color.Lerp(PartInfo.BodyColor(PlaceType), Color.white, 0.25f) : Art.Danger;
+            var body = PlaceType == PartType.Chip && PlaceChip != null ? PlaceChip.Color : PartInfo.BodyColor(PlaceType);
+            var c = ok ? Color.Lerp(body, Color.white, 0.25f) : Art.Danger;
             c.a = 0.45f;
             _ghost.color = c;
-            _ghostText.text = PartInfo.Name(PlaceType);
+            string ghostName = PlaceType == PartType.Chip && PlaceChip != null ? PlaceChip.name : PartInfo.Name(PlaceType);
+            _ghostText.text = ghostName;
             _ghostText.color = new Color(1, 1, 1, 0.7f);
-            _ghostText.characterSize = (PartInfo.Name(PlaceType).Length > 4 ? 0.3f : 0.42f) / 6.4f;
+            _ghostText.characterSize = (ghostName.Length > 6 ? 0.22f : ghostName.Length > 4 ? 0.3f : 0.42f) / 6.4f;
         }
     }
 }

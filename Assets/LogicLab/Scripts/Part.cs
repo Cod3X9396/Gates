@@ -22,22 +22,64 @@ namespace LogicLab
     public class Part : MonoBehaviour
     {
         public const float Size = 2f;      // footprint in grid cells
-        public const int ClockHalfPeriod = 10; // ticks per half cycle (20 ticks/s => 1 Hz)
 
         public PartType Type;
         public int Id;
         public Vector2Int Cell;
         public bool Locked;     // challenge terminals can't be moved or deleted
         public string Label;    // e.g. "A", "B", "Sum"
-        public bool State;      // switch on/off, or button held
+        public bool State;      // switch on/off, button held, or the bit a TOGGLE / MEMORY remembers
+        public int Param;       // CLOCK: speed setting (see ClockSpeeds)
+        public int[] Program = new int[Isa.Size]; // ROM: 16 six-bit instructions
+
+        /// <summary>Clock speeds: ticks per half cycle, and their names. 20 ticks = 1 second.</summary>
+        public static readonly int[] ClockHalfPeriods = { 10, 20, 40, 5, 2 };
+        public static readonly string[] ClockSpeedNames = { "1 Hz", "1/2 Hz", "1/4 Hz", "2 Hz", "5 Hz" };
+        public static int HalfPeriodFor(int param) => ClockHalfPeriods[Mathf.Clamp(param, 0, ClockHalfPeriods.Length - 1)];
+
+        /// <summary>The address on a ROM's inputs (0-15), or -1 for other parts.</summary>
+        public int RomAddress
+        {
+            get
+            {
+                if (Type != PartType.Rom) return -1;
+                int a = 0;
+                for (int i = 0; i < 4; i++) if (Inputs[i].Value) a |= 8 >> i;
+                return a;
+            }
+        }
 
         public Pin[] Inputs;
         public Pin[] Outputs;
+
+        // Chips only
+        public ChipDef Def { get; private set; }
+        public string ChipName => Def?.name;
+        ChipSim _sim;
+        bool[] _chipIn;
+
+        /// <summary>Half the footprint in grid cells: 1 x 1 for normal parts (2x2), bigger for chips.</summary>
+        public float HalfW { get; private set; } = 1f;
+        public float HalfH { get; private set; } = 1f;
+
+        public static float ChipHalfW => 1.5f;
+        public static float ChipHalfH(ChipDef def) => def.Rows / 2f;
+
+        /// <summary>Name shown in hover text: "AND", or a chip's own name.</summary>
+        public string DisplayName => Type == PartType.Chip ? $"CHIP \"{ChipName}\"" : PartInfo.Name(Type);
+
+        public string PinName(bool input, int index)
+        {
+            if (Type != PartType.Chip) return PartInfo.PinName(Type, input, index);
+            var names = input ? Def.inputs : Def.outputs;
+            return index < names.Length ? names[index] : "";
+        }
 
         bool[] _next;
         int _clockCounter;
         bool _clockState;
         bool _lastBuzzIn;
+        bool _lastPulse;
 
         SpriteRenderer _body, _glow, _outline;
         TextMesh _mainText, _subText, _labelText;
@@ -59,12 +101,23 @@ namespace LogicLab
 
         public bool LampLit => Type == PartType.Lamp && Inputs[0].Value;
 
-        public void Build(PartType type, int id, Vector2Int cell, bool animate = true)
+        public void Build(PartType type, int id, Vector2Int cell, bool animate = true, ChipDef chip = null)
         {
             Type = type;
             Id = id;
             name = $"{type} #{id}";
             SetCell(cell);
+
+            if (type == PartType.Chip)
+            {
+                BuildChip(chip, animate);
+                return;
+            }
+            if (type == PartType.Rom)
+            {
+                BuildRom(animate);
+                return;
+            }
 
             var bodyColor = PartInfo.BodyColor(type);
             _outline = Art.MakeSprite(transform, "Outline", Art.Rounded, new Color(1, 1, 1, 0), new Vector2(2.05f, 2.05f), 9);
@@ -93,7 +146,8 @@ namespace LogicLab
                     Art.MakeText(transform, "BUTTON", new Vector3(0, -0.62f, 0), 0.24f, Art.TextDim, 30);
                     break;
                 case PartType.Clock:
-                    _mainText = Art.MakeText(transform, "CLK", new Vector3(0, 0.05f, 0), 0.45f, Art.TextColor, 30);
+                    _mainText = Art.MakeText(transform, "CLK", new Vector3(0, 0.12f, 0), 0.45f, Art.TextColor, 30);
+                    _subText = Art.MakeText(transform, ClockSpeedNames[0], new Vector3(0, -0.55f, 0), 0.22f, Art.TextDim, 30);
                     break;
                 case PartType.Lamp:
                     break;
@@ -109,6 +163,14 @@ namespace LogicLab
                     for (int i = 0; i < 4; i++)
                         Art.MakeText(transform, bits[i], new Vector3(-0.68f, 0.75f - i * 0.5f, 0), 0.22f, Art.TextDim, 30);
                     break;
+                case PartType.Toggle:
+                case PartType.Memory:
+                    _mainText = Art.MakeText(transform, "0", new Vector3(0.1f, 0.12f, 0), 0.8f, Art.TextColor, 30);
+                    _subText = Art.MakeText(transform, PartInfo.Name(type), new Vector3(0, -0.6f, 0), 0.22f, Art.TextDim, 30);
+                    string[] pins = type == PartType.Toggle ? new[] { "P", "C" } : new[] { "D", "W" };
+                    for (int i = 0; i < 2; i++)
+                        Art.MakeText(transform, pins[i], new Vector3(-0.68f, 0.5f - i, 0), 0.22f, Art.TextDim, 30);
+                    break;
                 default:
                     _mainText = Art.MakeText(transform, PartInfo.Name(type), Vector3.zero, 0.42f, Color.white, 30);
                     break;
@@ -121,13 +183,96 @@ namespace LogicLab
             transform.localScale = Vector3.one * (animate ? 0.6f : 1f);
         }
 
+        void BuildChip(ChipDef def, bool animate)
+        {
+            Def = def;
+            HalfW = ChipHalfW;
+            HalfH = ChipHalfH(def);
+            float w = HalfW * 2f, h = HalfH * 2f;
+            _outline = Art.MakeSprite(transform, "Outline", Art.Rounded, new Color(1, 1, 1, 0), new Vector2(w + 0.05f, h + 0.05f), 9);
+            _body = Art.MakeSprite(transform, "Body", Art.Rounded, def.Color, new Vector2(w - 0.2f, h - 0.2f), 10);
+            Art.MakeSprite(transform, "Shine", Art.Rounded, new Color(1, 1, 1, 0.08f), new Vector2(w - 0.4f, 0.6f), 11, new Vector3(0, HalfH - 0.45f, 0));
+            // little "legs" along the top and bottom edges, so it reads as a chip
+            for (int i = -2; i <= 2; i++)
+            {
+                Art.MakeSprite(transform, "Leg", Art.Square, new Color(0.05f, 0.06f, 0.08f, 0.6f), new Vector2(0.14f, 0.12f), 11, new Vector3(i * 0.45f, HalfH - 0.16f, 0));
+                Art.MakeSprite(transform, "Leg", Art.Square, new Color(0.05f, 0.06f, 0.08f, 0.6f), new Vector2(0.14f, 0.12f), 11, new Vector3(i * 0.45f, -HalfH + 0.16f, 0));
+            }
+
+            // The name, split over two lines if it's long.
+            string title = def.name;
+            int space = title.IndexOf(' ');
+            if (title.Length > 7 && space > 0) title = title.Substring(0, space) + "\n" + title.Substring(space + 1);
+            int longest = 0;
+            foreach (var line in title.Split('\n')) longest = Mathf.Max(longest, line.Length);
+            _mainText = Art.MakeText(transform, title, Vector3.zero, Mathf.Clamp(2.2f / Mathf.Max(1, longest), 0.18f, 0.42f), Color.white, 30);
+
+            Inputs = MakeChipPins(def.inputs, true);
+            Outputs = MakeChipPins(def.outputs, false);
+            _next = new bool[Outputs.Length];
+            _chipIn = new bool[Inputs.Length];
+            _sim = ChipSim.Build(def);
+            _pop = animate ? 0f : 1f;
+            transform.localScale = Vector3.one * (animate ? 0.6f : 1f);
+        }
+
+        void BuildRom(bool animate)
+        {
+            var half = PartInfo.HalfSize(PartType.Rom);
+            HalfW = half.x;
+            HalfH = half.y;
+            float w = HalfW * 2f, h = HalfH * 2f;
+            _outline = Art.MakeSprite(transform, "Outline", Art.Rounded, new Color(1, 1, 1, 0), new Vector2(w + 0.05f, h + 0.05f), 9);
+            _body = Art.MakeSprite(transform, "Body", Art.Rounded, PartInfo.BodyColor(PartType.Rom), new Vector2(w - 0.2f, h - 0.2f), 10);
+            Art.MakeSprite(transform, "Shine", Art.Rounded, new Color(1, 1, 1, 0.07f), new Vector2(w - 0.4f, 0.6f), 11, new Vector3(0, HalfH - 0.45f, 0));
+            Art.MakeText(transform, "ROM", new Vector3(0, 1.6f, 0), 0.45f, Color.white, 30);
+            _mainText = Art.MakeText(transform, "", new Vector3(0, 0.1f, 0), 0.34f, Art.SignalOn, 30);
+            _subText = Art.MakeText(transform, "", new Vector3(0, -0.6f, 0), 0.24f, Art.TextDim, 30);
+            Inputs = MakeChipPins(new[] { "A3", "A2", "A1", "A0" }, true);
+            Outputs = MakeChipPins(new[] { "OP1", "OP0", "N3", "N2", "N1", "N0" }, false);
+            _next = new bool[Outputs.Length];
+            _pop = animate ? 0f : 1f;
+            transform.localScale = Vector3.one * (animate ? 0.6f : 1f);
+        }
+
+        /// <summary>Cycles a CLOCK through its speeds.</summary>
+        public void CycleClockSpeed()
+        {
+            if (Type != PartType.Clock) return;
+            Param = (Param + 1) % ClockHalfPeriods.Length;
+            _clockCounter = 0;
+            _flash = 1f;
+            if (_subText != null) _subText.text = ClockSpeedNames[Param];
+        }
+
+        Pin[] MakeChipPins(string[] names, bool input)
+        {
+            int count = names.Length;
+            var pins = new Pin[count];
+            for (int i = 0; i < count; i++)
+            {
+                float y = (count - 1) / 2f - i;
+                var go = new GameObject(input ? $"In{i}" : $"Out{i}");
+                go.transform.SetParent(transform, false);
+                go.transform.localPosition = new Vector3(input ? -HalfW : HalfW, y, 0);
+                Art.MakeSprite(go.transform, "Ring", Art.Circle, new Color(0.05f, 0.06f, 0.08f), new Vector2(0.42f, 0.42f), 19);
+                var dot = Art.MakeSprite(go.transform, "Dot", Art.Circle, Art.SignalOff, new Vector2(0.3f, 0.3f), 20);
+                pins[i] = new Pin { Owner = this, IsInput = input, Index = i, Transform = go.transform, Dot = dot };
+                string label = names[i].Length > 4 ? names[i].Substring(0, 4) : names[i];
+                var t = Art.MakeText(transform, label, new Vector3(input ? -HalfW + 0.42f : HalfW - 0.42f, y, 0), 0.2f, new Color(1, 1, 1, 0.6f), 30);
+                t.anchor = input ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
+                t.transform.localPosition += new Vector3(input ? -0.1f : 0.1f, 0, 0);
+            }
+            return pins;
+        }
+
         public void SetLabel(string label)
         {
             Label = string.IsNullOrWhiteSpace(label) ? null : label.Trim();
             if (_labelText == null)
             {
                 if (Label == null) return;
-                _labelText = Art.MakeText(transform, "", new Vector3(0, 1.35f, 0), 0.5f, new Color(1f, 0.9f, 0.55f), 30);
+                _labelText = Art.MakeText(transform, "", new Vector3(0, HalfH + 0.35f, 0), 0.5f, new Color(1f, 0.9f, 0.55f), 30);
             }
             _labelText.text = Label ?? "";
         }
@@ -186,6 +331,30 @@ namespace LogicLab
             Sfx.Play(pressed ? "toggleOn" : "toggleOff", 0.4f);
         }
 
+        /// <summary>
+        /// Puts the part back to how it is when first switched on: memory forgets, clocks restart,
+        /// outputs go OFF. Switches and buttons keep their position. Used before timed challenge tests.
+        /// </summary>
+        public void PowerOn()
+        {
+            if (!PartInfo.IsInputDevice(Type)) State = false;
+            _clockCounter = 0;
+            _clockState = false;
+            _lastPulse = false;
+            _lastBuzzIn = false;
+            for (int i = 0; i < Outputs.Length; i++) { Outputs[i].Value = false; _next[i] = false; }
+            foreach (var pin in Inputs) pin.Value = false;
+            _sim?.Reset();
+        }
+
+        /// <summary>Sets a gate's output straight away (used when loading, so latches keep their value).</summary>
+        public void SetOutput(bool value)
+        {
+            if (Outputs.Length == 0) return;
+            Outputs[0].Value = value;
+            _next[0] = value;
+        }
+
         /// <summary>Simulation step 1: work out next outputs from the current inputs.</summary>
         public void ComputeNext()
         {
@@ -196,7 +365,7 @@ namespace LogicLab
                     _next[0] = State;
                     break;
                 case PartType.Clock:
-                    if (++_clockCounter >= ClockHalfPeriod)
+                    if (++_clockCounter >= HalfPeriodFor(Param))
                     {
                         _clockCounter = 0;
                         _clockState = !_clockState;
@@ -215,6 +384,25 @@ namespace LogicLab
                     break;
                 case PartType.Lamp:
                 case PartType.Display:
+                    break;
+                case PartType.Rom:
+                    Isa.ToPins(Program[RomAddress], _next);
+                    break;
+                case PartType.Chip:
+                    if (_sim == null) break;
+                    for (int i = 0; i < Inputs.Length; i++) _chipIn[i] = Inputs[i].Value;
+                    _sim.Tick(_chipIn, _next);
+                    break;
+                case PartType.Toggle:
+                    bool pulse = Inputs[0].Value;
+                    if (Inputs[1].Value) State = false;                       // Clear wins
+                    else if (_lastPulse && !pulse) { State = !State; _flash = 1f; } // a pulse just ended
+                    _lastPulse = pulse;
+                    _next[0] = State;
+                    break;
+                case PartType.Memory:
+                    if (Inputs[1].Value && State != Inputs[0].Value) { State = Inputs[0].Value; _flash = 1f; }
+                    _next[0] = State;
                     break;
                 default:
                     bool a = Inputs.Length > 0 && Inputs[0].Value;
@@ -261,6 +449,13 @@ namespace LogicLab
                     break;
                 case PartType.Clock:
                     _mainText.color = Outputs[0].Value ? Art.SignalOn : Art.TextDim;
+                    _subText.text = ClockSpeedNames[Mathf.Clamp(Param, 0, ClockSpeedNames.Length - 1)];
+                    _body.color = Color.Lerp(PartInfo.BodyColor(Type), Color.white, _flash * 0.35f);
+                    break;
+                case PartType.Rom:
+                    int addr = RomAddress;
+                    _mainText.text = $"{addr}: {Isa.Disassemble(Program[addr])}";
+                    _subText.text = "double-click to edit";
                     break;
                 case PartType.Lamp:
                     bool lit = LampLit;
@@ -273,6 +468,12 @@ namespace LogicLab
                     _body.color = Color.Lerp(PartInfo.BodyColor(Type), new Color(1f, 0.8f, 0.4f), _flash * 0.7f);
                     _mainText.color = Inputs[0].Value ? Art.SignalOn : Art.TextColor;
                     _body.transform.localScale = Vector3.one * (1f + _flash * 0.08f);
+                    break;
+                case PartType.Toggle:
+                case PartType.Memory:
+                    _mainText.text = State ? "1" : "0";
+                    _mainText.color = State ? Art.SignalOn : Art.TextDim;
+                    _body.color = Color.Lerp(PartInfo.BodyColor(Type), Color.white, _flash * 0.35f);
                     break;
                 case PartType.Display:
                     int v = DisplayValue;

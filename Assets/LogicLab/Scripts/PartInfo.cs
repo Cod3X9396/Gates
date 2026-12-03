@@ -10,7 +10,10 @@ namespace LogicLab
     {
         Switch, Clock, Lamp,
         Not, And, Or, Nand, Nor, Xor, Xnor,
-        Buffer, Button, Buzzer, Display
+        Buffer, Button, Buzzer, Display,
+        Toggle, Memory,
+        Chip,  // a chip; which one is stored by name
+        Rom    // program memory for the computer: 16 instructions
     }
 
     /// <summary>Static facts about each part type: pins, name, colour and logic.</summary>
@@ -21,7 +24,8 @@ namespace LogicLab
         {
             PartType.Switch, PartType.Clock, PartType.Lamp,
             PartType.Not, PartType.And, PartType.Or, PartType.Nand, PartType.Nor, PartType.Xor, PartType.Xnor,
-            PartType.Buffer, PartType.Button, PartType.Buzzer, PartType.Display
+            PartType.Buffer, PartType.Button, PartType.Buzzer, PartType.Display,
+            PartType.Toggle, PartType.Memory, PartType.Rom
         };
 
         /// <summary>Every logic gate (the parts challenges can allow).</summary>
@@ -42,15 +46,25 @@ namespace LogicLab
                 case PartType.Buzzer:
                 case PartType.Not:
                 case PartType.Buffer: return 1;
-                case PartType.Display: return 4;
+                case PartType.Display:
+                case PartType.Rom: return 4;
                 default: return 2;
             }
         }
 
         public static int OutputCount(PartType t) =>
-            t == PartType.Lamp || t == PartType.Buzzer || t == PartType.Display ? 0 : 1;
+            t == PartType.Rom ? 6 : t == PartType.Lamp || t == PartType.Buzzer || t == PartType.Display ? 0 : 1;
+
+        /// <summary>Half the footprint in cells for parts bigger than the usual 2x2 (chips are sized by their pins).</summary>
+        public static Vector2 HalfSize(PartType t) => t == PartType.Rom ? new Vector2(1.5f, 3f) : Vector2.one;
 
         public static bool IsGate(PartType t) => System.Array.IndexOf(Gates, t) >= 0;
+
+        /// <summary>Parts that remember one bit: TOGGLE and MEMORY.</summary>
+        public static bool IsMemory(PartType t) => t == PartType.Toggle || t == PartType.Memory;
+
+        /// <summary>Parts whose State is kept in save files (switch position or stored bit).</summary>
+        public static bool SavesState(PartType t) => t == PartType.Switch || IsMemory(t);
 
         /// <summary>Parts you click or hold to change their output.</summary>
         public static bool IsInputDevice(PartType t) => t == PartType.Switch || t == PartType.Button;
@@ -66,6 +80,7 @@ namespace LogicLab
                 case PartType.Button: return "BUTTON";
                 case PartType.Buzzer: return "BUZZER";
                 case PartType.Display: return "DISPLAY";
+                case PartType.Chip: return "CHIP";
                 default: return t.ToString().ToUpperInvariant();
             }
         }
@@ -74,6 +89,10 @@ namespace LogicLab
         public static string PinName(PartType t, bool input, int index)
         {
             if (t == PartType.Display && input) return new[] { "8s bit", "4s bit", "2s bit", "1s bit" }[index];
+            if (t == PartType.Toggle && input) return index == 0 ? "Pulse" : "Clear";
+            if (t == PartType.Memory && input) return index == 0 ? "Data" : "Write";
+            if (t == PartType.Rom) return input ? new[] { "A3 (8s)", "A2 (4s)", "A1 (2s)", "A0 (1s)" }[index]
+                                                : new[] { "OP1", "OP0", "N3 (8s)", "N2 (4s)", "N1 (2s)", "N0 (1s)" }[index];
             if (input && InputCount(t) == 2) return index == 0 ? "A" : "B";
             return "";
         }
@@ -84,7 +103,7 @@ namespace LogicLab
             {
                 case PartType.Switch: return "Click it to flip between ON (1) and OFF (0).";
                 case PartType.Button: return "ON only while you hold the mouse down on it.";
-                case PartType.Clock: return "Flips ON and OFF by itself, once a second.";
+                case PartType.Clock: return "Flips ON and OFF by itself. Double-click it to change its speed.";
                 case PartType.Lamp: return "Lights up when its input is ON.";
                 case PartType.Buzzer: return "Beeps when its input turns ON. Its note depends on how high up the board it sits!";
                 case PartType.Display: return "Shows the 4-bit number on its inputs (8+4+2+1) as a hex digit, 0-F.";
@@ -96,6 +115,9 @@ namespace LogicLab
                 case PartType.Nor: return "NOT-OR: ON only when both inputs are OFF. Can also build every other gate!";
                 case PartType.Xor: return "ON when the inputs are DIFFERENT.";
                 case PartType.Xnor: return "ON when the inputs are the SAME.";
+                case PartType.Toggle: return "Remembers 1 bit. Flips each time a pulse ENDS (Pulse goes ON, then OFF). Chain them to count in binary! Clear sets it to 0.";
+                case PartType.Memory: return "Remembers 1 bit. While Write is ON it copies Data. When Write turns OFF, it keeps that value.";
+                case PartType.Rom: return "Holds a program of 16 instructions. The address inputs pick one; the outputs show it. Double-click to write the program.";
             }
             return "";
         }
@@ -118,6 +140,9 @@ namespace LogicLab
                 case PartType.Nor: return new Color(0.82f, 0.42f, 0.2f);
                 case PartType.Xor: return new Color(0.6f, 0.38f, 0.85f);
                 case PartType.Xnor: return new Color(0.78f, 0.36f, 0.66f);
+                case PartType.Toggle: return new Color(0.42f, 0.36f, 0.1f);
+                case PartType.Memory: return new Color(0.2f, 0.44f, 0.3f);
+                case PartType.Rom: return new Color(0.16f, 0.2f, 0.32f);
             }
             return Color.gray;
         }
