@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Events;
@@ -7,43 +8,72 @@ using UnityEngine.UI;
 namespace LogicLab
 {
     /// <summary>
-    /// Builds the on-screen interface (uGUI) from code: toolbar, top bar,
-    /// challenge panel, help screen and toast messages.
+    /// Builds the on-screen interface (uGUI) from code: top bar, toolbar, challenge panel,
+    /// save slots, pause menu, trophies, settings, help, text prompts and toast messages.
     /// </summary>
     public class Hud : MonoBehaviour
     {
         GameManager Gm => GameManager.I;
 
         Canvas _canvas;
+        RectTransform _canvasRect;
         Text _modeText, _hoverText, _statusText, _toastText;
         CanvasGroup _toastGroup;
         float _toastTimer;
 
-        Button _selectBtn, _deleteBtn, _pauseBtn;
+        // Achievement banner
+        RectTransform _achBanner;
+        Text _achText;
+        float _achTimer;
+        readonly Queue<Achievements.Info> _achQueue = new Queue<Achievements.Info>();
+
+        Button _selectBtn, _deleteBtn, _pauseBtn, _speedBtn, _undoBtn, _redoBtn;
+        RectTransform _toolbar;
         readonly Dictionary<PartType, Button> _partButtons = new Dictionary<PartType, Button>();
 
-        GameObject _challengePanel, _listModal, _helpModal;
+        GameObject _challengePanel;
         Text _chTitle, _chDesc, _chAllowed, _chTable, _chResult;
-        Transform _listContent;
 
-        public bool ModalOpen => (_listModal != null && _listModal.activeSelf) || (_helpModal != null && _helpModal.activeSelf);
+        // Modals (full-screen dimmers with a box)
+        readonly List<GameObject> _modals = new List<GameObject>();
+        GameObject _listModal, _helpModal, _savesModal, _menuModal, _trophyModal, _settingsModal, _promptModal;
+        Transform _listContent, _savesContent, _trophyContent;
+        Text _trophyTitle, _volumeText, _fullscreenText, _pulsesText;
+        Text _promptTitle;
+        InputField _promptField;
+        Action<string> _promptCallback;
+        int _pendingDelete = -1;
+
+        public bool ModalOpen
+        {
+            get
+            {
+                foreach (var m in _modals) if (m != null && m.activeSelf) return true;
+                return false;
+            }
+        }
+
+        /// <summary>True while the player is typing a name, so the board ignores the keyboard.</summary>
+        public bool IsTyping => _promptModal != null && _promptModal.activeSelf;
 
         const string HelpText =
             "<b>BUILDING</b>\n" +
-            "•  Pick a part on the bottom bar (or press <b>1</b>-<b>0</b>), then click the board to place it.\n" +
-            "•  <b>Wire</b> parts by dragging from a dot on the RIGHT of a part (its output)\n" +
-            "    to a dot on the LEFT of another part (its input).\n" +
-            "•  <b>Click a SWITCH</b> to flip it ON/OFF. <b>Drag</b> a part to move it.\n" +
-            "•  <b>Right-click</b> a part or wire to delete it (or use the Delete tool, <b>X</b>).\n\n" +
-            "<b>CAMERA</b>\n" +
-            "•  Drag empty space (any mouse button) or use <b>WASD</b> / arrows to move.\n" +
-            "•  <b>Scroll</b> to zoom. <b>F</b> frames everything.\n\n" +
-            "<b>OTHER KEYS</b>\n" +
-            "•  <b>Space</b> pause   •  <b>Esc</b> cancel   •  <b>F5</b> save   •  <b>F9</b> load   •  <b>H</b> this help\n\n" +
-            "<b>HOW IT WORKS</b>\n" +
-            "Every wire carries a signal that is either <color=#5CFF94>ON (1)</color> or <color=#8A93A6>OFF (0)</color>.\n" +
-            "Each gate looks at its inputs and decides its output. Hover over a part to see its rule.\n" +
-            "Open <b>Challenges</b> (top right) to learn how computers are built from tiny gates like NAND!";
+            "•  Pick a part on the bottom bar (keys <b>1</b>-<b>0</b>, <b>Shift+1</b>-<b>4</b>), then click the board to place it.\n" +
+            "•  <b>Wire</b> parts by dragging from a dot on the RIGHT of a part (output) to a dot on the LEFT of another (input).\n" +
+            "•  <b>Click a SWITCH</b> to flip it. <b>Hold a BUTTON</b> to press it. <b>Drag</b> a part to move it.\n" +
+            "•  <b>Right-click</b> a part or wire to delete it (or use the Delete tool, <b>X</b>).\n" +
+            "•  <b>Double-click</b> a part (or hover it and press <b>L</b>) to give it a label.\n" +
+            "•  <b>Ctrl+Z</b> undo, <b>Ctrl+Y</b> redo.\n\n" +
+            "<b>CAMERA</b>   Drag empty space or use <b>WASD</b> / arrows.  <b>Scroll</b> to zoom.  <b>F</b> frames everything.\n\n" +
+            "<b>SIMULATION</b>   <b>Space</b> pause   •   <b>.</b> step one tick   •   <b>[</b> / <b>]</b> slower / faster\n\n" +
+            "<b>SAVING</b>   <b>Saves</b> button or <b>F9</b>: five named slots.   <b>F5</b> / <b>Ctrl+S</b>: quick-save to the current slot.\n" +
+            "Your board is also kept automatically when you quit.\n\n" +
+            "<b>OTHER</b>   <b>Esc</b> menu   •   <b>F11</b> fullscreen   •   <b>H</b> this help\n\n" +
+            "<b>FUN THINGS TO TRY</b>\n" +
+            "•  Wire a NOT gate's output back into its own input: a blinker!  Two NORs in a loop make a memory latch.\n" +
+            "•  BUZZERS play a different note depending on how high they sit. Feed them from clocks to make music.\n" +
+            "•  A DISPLAY shows four signals as a hex digit (0-F). Can you build a counter?\n" +
+            "•  Open <b>Challenges</b> to learn how computers are built from gates, and collect all the <b>Trophies</b>.";
 
         void Awake()
         {
@@ -51,11 +81,9 @@ namespace LogicLab
             BuildTopBar();
             BuildToolbar();
             BuildChallengePanel();
-            BuildChallengeList();
-            BuildHelp();
 
             _hoverText = Label(_canvas.transform, "", 20, Art.TextDim, TextAnchor.MiddleCenter);
-            Place(_hoverText.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 118), new Vector2(1400, 30));
+            Place(_hoverText.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 118), new Vector2(1500, 30));
 
             var toastBg = Panel(_canvas.transform, "Toast", new Color(0.05f, 0.06f, 0.09f, 0.92f));
             Place(toastBg.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 160), new Vector2(900, 50));
@@ -65,12 +93,27 @@ namespace LogicLab
             _toastGroup.blocksRaycasts = false;
             _toastText = Label(toastBg.transform, "", 22, Art.TextColor, TextAnchor.MiddleCenter);
             Stretch(_toastText.rectTransform, 8);
+
+            BuildAchievementBanner();
+
+            // Modals last so they draw on top. The prompt is last of all: it opens over other modals.
+            BuildChallengeList();
+            BuildSaves();
+            BuildTrophies();
+            BuildSettings();
+            BuildMenu();
+            BuildHelp();
+            BuildPrompt();
+
+            // Messages stay readable above any open panel.
+            _toastGroup.transform.SetAsLastSibling();
+            _achBanner.SetAsLastSibling();
         }
 
         void Update()
         {
             if (Gm == null) return;
-            if (Gm.Board != null) _hoverText.text = Gm.Board.HoverInfo;
+            if (Gm.Board != null) _hoverText.text = ModalOpen ? "" : Gm.Board.HoverInfo;
 
             if (_toastTimer > 0)
             {
@@ -78,10 +121,30 @@ namespace LogicLab
                 _toastGroup.alpha = Mathf.Clamp01(_toastTimer / 0.4f);
             }
 
+            UpdateAchievementBanner();
+
             var c = Gm.Circuit;
             _statusText.text = c.Paused
-                ? "<color=#FF6B6B><b>PAUSED</b></color>  (Space to resume)"
-                : $"Parts: {c.Parts.Count}   Wires: {c.Wires.Count}";
+                ? "<color=#FF6B6B><b>PAUSED</b></color>  (Space to resume, . to step)"
+                : $"Parts: {c.Parts.Count}   Wires: {c.Wires.Count}   Tick: {c.TickCount}";
+
+            if (_undoBtn != null)
+            {
+                _undoBtn.interactable = Gm.CanUndo;
+                _redoBtn.interactable = Gm.CanRedo;
+            }
+
+            // Shrink the toolbar to fit narrow windows.
+            if (_toolbar != null && _canvasRect != null)
+            {
+                float avail = _canvasRect.rect.width - 40f;
+                float w = _toolbar.rect.width;
+                float s = w > avail && w > 0 ? avail / w : 1f;
+                _toolbar.localScale = new Vector3(s, s, 1f);
+            }
+
+            if (IsTyping && (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)))
+                SubmitPrompt();
         }
 
         // ---------------------------------------------------------------- public API
@@ -114,7 +177,11 @@ namespace LogicLab
         public void RefreshMode()
         {
             var ch = Gm.Active;
-            _modeText.text = ch == null ? "Sandbox: build anything you like" : $"Challenge: {ch.Name}";
+            if (ch != null) _modeText.text = $"Challenge: {ch.Name}";
+            else if (Gm.CurrentSlot >= 0)
+                _modeText.text = $"Sandbox:  <color=#FFE58C>{Escape(Gm.CurrentSlotName)}</color>  <color=#6B7489>(slot {Gm.CurrentSlot + 1}, F5 to save)</color>";
+            else _modeText.text = "Sandbox: build anything you like  <color=#6B7489>(unsaved, press Saves to keep it)</color>";
+
             _challengePanel.SetActive(ch != null);
             if (ch != null)
             {
@@ -124,6 +191,7 @@ namespace LogicLab
                 _chTable.text = "<b>Goal</b>\n" + ch.TruthTable();
                 _chResult.text = "Flip the switches to try it out, then press <b>Run Test</b> (T).";
             }
+            if (_savesModal != null && _savesModal.activeSelf) RebuildSaves();
             RefreshToolbar();
         }
 
@@ -138,24 +206,52 @@ namespace LogicLab
 
         public void SetHelpVisible(bool visible)
         {
-            _helpModal.SetActive(visible);
-            if (visible) _listModal.SetActive(false);
+            if (visible) ShowModal(_helpModal);
+            else _helpModal.SetActive(false);
         }
 
+        /// <summary>Closes the text prompt if one is open, otherwise every modal.</summary>
         public void CloseModals()
         {
-            _helpModal.SetActive(false);
-            _listModal.SetActive(false);
+            if (IsTyping) { ClosePrompt(); return; }
+            foreach (var m in _modals) m.SetActive(false);
         }
 
         public void TogglePause()
         {
             Gm.Circuit.Paused = !Gm.Circuit.Paused;
-            _pauseBtn.GetComponentInChildren<Text>().text = Gm.Circuit.Paused ? "Resume" : "Pause";
+            RefreshPause();
             Sfx.Play("click");
         }
 
-        // ---------------------------------------------------------------- building the UI
+        public void RefreshPause()
+        {
+            _pauseBtn.GetComponentInChildren<Text>().text = Gm.Circuit.Paused ? "Resume" : "Pause";
+        }
+
+        public static string SpeedText(float s) => s < 1f ? (s == 0.25f ? "1/4x" : "1/2x") : $"{s:0}x";
+
+        public void RefreshSpeed()
+        {
+            _speedBtn.GetComponentInChildren<Text>().text = "Speed " + SpeedText(Gm.Circuit.Speed);
+        }
+
+        public void ToggleFullscreen()
+        {
+            if (Screen.fullScreen)
+            {
+                // A window that fits on smaller (laptop) screens too.
+                int w = Mathf.Min(1600, Mathf.RoundToInt(Display.main.systemWidth * 0.85f));
+                int h = Mathf.Min(900, Mathf.RoundToInt(Display.main.systemHeight * 0.8f));
+                Screen.SetResolution(w, h, FullScreenMode.Windowed);
+            }
+            else Screen.SetResolution(Display.main.systemWidth, Display.main.systemHeight, FullScreenMode.FullScreenWindow);
+            Invoke(nameof(RefreshSettings), 0.2f);
+        }
+
+        public void ShowAchievement(Achievements.Info info) => _achQueue.Enqueue(info);
+
+        // ---------------------------------------------------------------- canvas, bars
 
         void BuildCanvas()
         {
@@ -163,6 +259,7 @@ namespace LogicLab
             _canvas = go.AddComponent<Canvas>();
             _canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             _canvas.sortingOrder = 100;
+            _canvasRect = (RectTransform)go.transform;
             var scaler = go.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1920, 1080);
@@ -183,56 +280,65 @@ namespace LogicLab
             var title = Label(_canvas.transform, "LOGIC LAB", 40, Art.TextColor, TextAnchor.UpperLeft, FontStyle.Bold);
             Place(title.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(28, -18), new Vector2(600, 50));
             _modeText = Label(_canvas.transform, "", 22, Art.TextDim, TextAnchor.UpperLeft);
-            Place(_modeText.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(30, -66), new Vector2(900, 30));
+            Place(_modeText.rectTransform, new Vector2(0, 1), new Vector2(0, 1), new Vector2(30, -66), new Vector2(1000, 30));
 
             var row = UIObj("TopButtons", _canvas.transform);
-            Place(RT(row), new Vector2(1, 1), new Vector2(1, 1), new Vector2(-20, -18), new Vector2(900, 56));
+            Place(RT(row), new Vector2(1, 1), new Vector2(1, 1), new Vector2(-20, -18), new Vector2(1200, 56));
             var h = row.AddComponent<HorizontalLayoutGroup>();
-            h.spacing = 10;
+            h.spacing = 8;
             h.childAlignment = TextAnchor.UpperRight;
             h.childControlWidth = h.childControlHeight = true;
             h.childForceExpandWidth = h.childForceExpandHeight = false;
 
-            Btn(row.transform, "Challenges", OpenChallengeList, 170, 52);
-            Btn(row.transform, "Save", () => Gm.SaveSandbox(), 100, 52);
-            Btn(row.transform, "Load", () => Gm.LoadSandbox(), 100, 52);
-            Btn(row.transform, "Clear", () => Gm.ClearBoard(), 100, 52);
-            _pauseBtn = Btn(row.transform, "Pause", TogglePause, 120, 52);
+            Btn(row.transform, "Challenges", OpenChallengeList, 150, 52);
+            Btn(row.transform, "Saves", OpenSaves, 100, 52);
+            Btn(row.transform, "Trophies", OpenTrophies, 120, 52);
+            Btn(row.transform, "Clear", () => Gm.ClearBoard(), 90, 52);
+            _pauseBtn = Btn(row.transform, "Pause", TogglePause, 110, 52);
+            _speedBtn = Btn(row.transform, "Speed 1x", () => Gm.CycleSpeed(+1), 130, 52);
+            Btn(row.transform, "Menu", OpenMenu, 100, 52);
             Btn(row.transform, "?", ToggleHelp, 56, 52);
 
             _statusText = Label(_canvas.transform, "", 19, Art.TextDim, TextAnchor.UpperRight);
-            Place(_statusText.rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-24, -82), new Vector2(600, 28));
+            Place(_statusText.rectTransform, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-24, -82), new Vector2(700, 28));
         }
 
         void BuildToolbar()
         {
             var bar = Panel(_canvas.transform, "Toolbar", Art.PanelColor);
+            _toolbar = bar.rectTransform;
             Place(bar.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 14), new Vector2(100, 92));
             var h = bar.gameObject.AddComponent<HorizontalLayoutGroup>();
             h.padding = new RectOffset(10, 10, 10, 10);
-            h.spacing = 8;
+            h.spacing = 6;
             h.childAlignment = TextAnchor.MiddleCenter;
             h.childControlWidth = h.childControlHeight = true;
             h.childForceExpandWidth = h.childForceExpandHeight = false;
             var fit = bar.gameObject.AddComponent<ContentSizeFitter>();
             fit.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-            _selectBtn = Btn(bar.transform, "Select\n<size=14><color=#8A93A6>Q</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Select), 96, 72, 20);
-            _deleteBtn = Btn(bar.transform, "Delete\n<size=14><color=#8A93A6>X</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Delete), 96, 72, 20);
-
-            var gap = UIObj("Gap", bar.transform);
-            gap.AddComponent<LayoutElement>().preferredWidth = 12;
+            _selectBtn = Btn(bar.transform, "Select\n<size=14><color=#8A93A6>Q</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Select), 84, 72, 19);
+            _deleteBtn = Btn(bar.transform, "Delete\n<size=14><color=#8A93A6>X</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Delete), 84, 72, 19);
+            _undoBtn = Btn(bar.transform, "Undo\n<size=14><color=#8A93A6>Ctrl+Z</color></size>", () => Gm.Undo(), 78, 72, 18);
+            _redoBtn = Btn(bar.transform, "Redo\n<size=14><color=#8A93A6>Ctrl+Y</color></size>", () => Gm.Redo(), 78, 72, 18);
 
             for (int i = 0; i < PartInfo.All.Length; i++)
             {
+                if (i == 0 || i == 3 || i == 10)
+                {
+                    var gap = UIObj("Gap", bar.transform);
+                    gap.AddComponent<LayoutElement>().preferredWidth = 8;
+                }
                 var type = PartInfo.All[i];
-                string key = i == 9 ? "0" : (i + 1).ToString();
-                var b = Btn(bar.transform, $"{PartInfo.Name(type)}\n<size=14><color=#8A93A6>{key}</color></size>",
-                    () => Gm.Board.SetTool(Board.ToolMode.Place, type), 96, 72, 19);
+                string key = i < 9 ? (i + 1).ToString() : i == 9 ? "0" : "Shift+" + (i - 9);
+                string name = PartInfo.Name(type);
+                int size = name.Length > 6 ? 15 : name.Length > 4 ? 17 : 19;
+                var b = Btn(bar.transform, $"<size={size}>{name}</size>\n<size=13><color=#8A93A6>{key}</color></size>",
+                    () => Gm.Board.SetTool(Board.ToolMode.Place, type), 82, 72, 19);
                 // a coloured strip matching the part
                 var strip = Panel(b.transform, "Strip", PartInfo.BodyColor(type));
                 strip.raycastTarget = false;
-                Place(strip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(70, 6));
+                Place(strip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(62, 6));
                 _partButtons[type] = b;
             }
         }
@@ -255,27 +361,57 @@ namespace LogicLab
             _chAllowed = Label(panel.transform, "", 18, new Color(1f, 0.85f, 0.5f), TextAnchor.UpperLeft);
             _chTable = Label(panel.transform, "", 20, Art.TextDim, TextAnchor.UpperLeft);
 
-            var row = UIObj("Buttons", panel.transform);
-            var h = row.AddComponent<HorizontalLayoutGroup>();
-            h.spacing = 10;
-            h.childControlWidth = h.childControlHeight = true;
-            h.childForceExpandWidth = h.childForceExpandHeight = false;
-            var runBtn = Btn(row.transform, "<b>Run Test</b> (T)", () => Gm.RunTest(), 180, 50);
+            var row = Row(panel.transform);
+            var runBtn = Btn(row, "<b>Run Test</b> (T)", () => Gm.RunTest(), 180, 50);
             runBtn.GetComponent<Image>().color = new Color(0.2f, 0.55f, 0.35f);
-            Btn(row.transform, "Reset", () => Gm.ResetChallenge(), 110, 50);
-            Btn(row.transform, "Exit", () => Gm.ExitChallenge(), 110, 50);
+            Btn(row, "Reset", () => Gm.ResetChallenge(), 110, 50);
+            Btn(row, "Exit", () => Gm.ExitChallenge(), 110, 50);
 
             _chResult = Label(panel.transform, "", 19, Art.TextColor, TextAnchor.UpperLeft);
             _challengePanel.SetActive(false);
         }
 
+        void BuildAchievementBanner()
+        {
+            var bg = Panel(_canvas.transform, "Trophy", new Color(0.32f, 0.25f, 0.08f, 0.96f));
+            bg.raycastTarget = false;
+            _achBanner = bg.rectTransform;
+            Place(_achBanner, new Vector2(0.5f, 1), new Vector2(0.5f, 0), new Vector2(0, 0), new Vector2(620, 84));
+            var edge = Panel(bg.transform, "Edge", new Color(1f, 0.82f, 0.3f));
+            edge.raycastTarget = false;
+            Place(edge.rectTransform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(0, 0), new Vector2(10, 84));
+            _achText = Label(bg.transform, "", 22, Art.TextColor, TextAnchor.MiddleCenter);
+            Stretch(_achText.rectTransform, 10);
+        }
+
+        void UpdateAchievementBanner()
+        {
+            if (_achTimer <= 0f && _achQueue.Count > 0)
+            {
+                var a = _achQueue.Dequeue();
+                _achText.text = $"<color=#FFD24D><b>TROPHY UNLOCKED:  {a.Title}</b></color>\n<size=18>{a.Description}</size>";
+                _achTimer = 4f;
+            }
+            float shown = 0f;
+            if (_achTimer > 0f)
+            {
+                _achTimer -= Time.unscaledDeltaTime;
+                float t = 4f - _achTimer;
+                shown = Mathf.Clamp01(Mathf.Min(t / 0.25f, _achTimer / 0.35f));
+            }
+            // Slides down from above the screen.
+            _achBanner.anchoredPosition = new Vector2(0, Mathf.Lerp(10f, -200f, Smooth(shown)));
+        }
+
+        static float Smooth(float t) => t * t * (3f - 2f * t);
+
+        // ---------------------------------------------------------------- challenges
+
         void BuildChallengeList()
         {
             _listModal = Modal("ChallengeList", 640, out var box);
-            var title = Label(box, "CHALLENGES", 34, Art.TextColor, TextAnchor.MiddleCenter, FontStyle.Bold);
-            title.gameObject.AddComponent<LayoutElement>().preferredHeight = 48;
-            var sub = Label(box, "Each puzzle gives you input switches and output lamps.\nBuild the circuit in between.", 19, Art.TextDim, TextAnchor.MiddleCenter);
-            sub.gameObject.AddComponent<LayoutElement>().preferredHeight = 52;
+            Title(box, "CHALLENGES");
+            Sub(box, "Each puzzle gives you input switches and output lamps.\nBuild the circuit in between.");
 
             var content = UIObj("List", box);
             var grid = content.AddComponent<GridLayoutGroup>();
@@ -306,19 +442,279 @@ namespace LogicLab
                 b.GetComponentInChildren<Text>().alignment = TextAnchor.MiddleLeft;
                 b.GetComponentInChildren<Text>().rectTransform.offsetMin = new Vector2(16, 0);
             }
-            _helpModal.SetActive(false);
-            _listModal.SetActive(true);
-            Sfx.Play("click");
+            ShowModal(_listModal);
+        }
+
+        // ---------------------------------------------------------------- save slots
+
+        void BuildSaves()
+        {
+            _savesModal = Modal("Saves", 940, out var box);
+            Title(box, "SAVED CIRCUITS");
+            Sub(box, $"You have {SaveSystem.SlotCount} slots. Give each circuit a name so you can find it again.");
+            var content = UIObj("Slots", box);
+            var v = content.AddComponent<VerticalLayoutGroup>();
+            v.spacing = 10;
+            v.childControlWidth = v.childControlHeight = true;
+            v.childForceExpandWidth = true;
+            v.childForceExpandHeight = false;
+            _savesContent = content.transform;
+
+            var row = Row(box);
+            row.GetComponent<HorizontalLayoutGroup>().childAlignment = TextAnchor.MiddleCenter;
+            Btn(row, "New empty circuit", () => { _savesModal.SetActive(false); Gm.NewCircuit(); }, 280, 50);
+            Btn(row, "Close", () => _savesModal.SetActive(false), 200, 50);
+        }
+
+        public void OpenSaves()
+        {
+            _pendingDelete = -1;
+            RebuildSaves();
+            ShowModal(_savesModal);
+        }
+
+        void RebuildSaves()
+        {
+            foreach (Transform child in _savesContent) Destroy(child.gameObject);
+            bool inChallenge = Gm.Active != null;
+            for (int i = 0; i < SaveSystem.SlotCount; i++)
+            {
+                int slot = i;
+                var file = SaveSystem.ReadSlot(slot);
+                bool current = slot == Gm.CurrentSlot && file != null && !inChallenge;
+
+                var bg = Panel(_savesContent, "Slot", current ? new Color(0.16f, 0.24f, 0.2f) : new Color(0.08f, 0.09f, 0.12f));
+                bg.gameObject.AddComponent<LayoutElement>().preferredHeight = 78;
+                var h = bg.gameObject.AddComponent<HorizontalLayoutGroup>();
+                h.padding = new RectOffset(18, 12, 12, 12);
+                h.spacing = 8;
+                h.childAlignment = TextAnchor.MiddleLeft;
+                h.childControlWidth = h.childControlHeight = true;
+                h.childForceExpandWidth = h.childForceExpandHeight = false;
+
+                string info = file == null
+                    ? $"<color=#6B7489><b>{slot + 1}.</b>  Empty slot</color>"
+                    : $"<b>{slot + 1}.  {Escape(file.name)}</b>{(current ? "  <color=#5CFF94>(open now)</color>" : "")}\n" +
+                      $"<size=16><color=#8A93A6>{file.parts} parts, {file.wires} wires   ·   {SaveSystem.FriendlyTime(file.savedAt)}</color></size>";
+                var label = Label(bg.transform, info, 22, Art.TextColor, TextAnchor.MiddleLeft);
+                label.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
+
+                var save = Btn(bg.transform, file == null ? "Save here" : "Save", () =>
+                {
+                    string suggested = file != null ? file.name
+                        : !string.IsNullOrEmpty(Gm.CurrentSlotName) ? Gm.CurrentSlotName
+                        : $"Circuit {slot + 1}";
+                    string title = file == null ? $"Name this circuit (slot {slot + 1})" : $"Save over \"{file.name}\"?  Name it:";
+                    Prompt(title, suggested, "My awesome circuit", name => Gm.SaveToSlot(slot, name));
+                }, 120, 52, 20);
+                SetEnabled(save, !inChallenge);
+
+                var load = Btn(bg.transform, "Load", () => { _savesModal.SetActive(false); Gm.LoadFromSlot(slot); }, 100, 52, 20);
+                SetEnabled(load, file != null);
+                if (file != null) load.GetComponent<Image>().color = new Color(0.2f, 0.45f, 0.75f);
+
+                var rename = Btn(bg.transform, "Rename", () =>
+                    Prompt($"Rename slot {slot + 1}", file.name, "New name", name => Gm.RenameSlot(slot, name)), 110, 52, 20);
+                SetEnabled(rename, file != null);
+
+                bool confirming = _pendingDelete == slot;
+                var del = Btn(bg.transform, confirming ? "Sure?" : "Delete", () =>
+                {
+                    if (_pendingDelete == slot) { _pendingDelete = -1; Gm.DeleteSlot(slot); }
+                    else { _pendingDelete = slot; RebuildSaves(); }
+                }, 100, 52, 20);
+                SetEnabled(del, file != null);
+                if (confirming) del.GetComponent<Image>().color = new Color(0.75f, 0.25f, 0.25f);
+            }
+            if (inChallenge)
+            {
+                var note = Label(_savesContent, "<color=#FFD966>You're in a challenge. Loading a slot exits it; saving works in the Sandbox.</color>", 18, Art.TextColor, TextAnchor.MiddleCenter);
+                note.gameObject.AddComponent<LayoutElement>().preferredHeight = 30;
+            }
+        }
+
+        public static string Escape(string s) => s.Replace("<", "‹").Replace(">", "›");
+
+        // ---------------------------------------------------------------- text prompt
+
+        void BuildPrompt()
+        {
+            _promptModal = Modal("Prompt", 640, out var box);
+            _promptTitle = Title(box, "");
+            _promptTitle.fontSize = 28;
+
+            var bg = Panel(box, "Input", new Color(0.05f, 0.06f, 0.08f));
+            bg.gameObject.AddComponent<LayoutElement>().preferredHeight = 60;
+            _promptField = bg.gameObject.AddComponent<InputField>();
+            _promptField.targetGraphic = bg;
+            var text = Label(bg.transform, "", 26, Art.TextColor, TextAnchor.MiddleLeft);
+            text.supportRichText = false;
+            text.horizontalOverflow = HorizontalWrapMode.Overflow;
+            Stretch(text.rectTransform, 14);
+            var ph = Label(bg.transform, "", 26, new Color(0.45f, 0.5f, 0.6f), TextAnchor.MiddleLeft, FontStyle.Italic);
+            Stretch(ph.rectTransform, 14);
+            _promptField.textComponent = text;
+            _promptField.placeholder = ph;
+            _promptField.characterLimit = SaveSystem.MaxNameLength;
+            _promptField.lineType = InputField.LineType.SingleLine;
+            _promptField.caretColor = Art.TextColor;
+            _promptField.customCaretColor = true;
+            _promptField.selectionColor = new Color(0.25f, 0.55f, 0.95f, 0.5f);
+
+            var row = Row(box);
+            row.GetComponent<HorizontalLayoutGroup>().childAlignment = TextAnchor.MiddleCenter;
+            var ok = Btn(row, "<b>OK</b>  (Enter)", SubmitPrompt, 260, 52);
+            ok.GetComponent<Image>().color = new Color(0.2f, 0.55f, 0.35f);
+            Btn(row, "Cancel  (Esc)", ClosePrompt, 260, 52);
+            _promptModal.SetActive(false);
+        }
+
+        /// <summary>Asks the player to type a short name. <paramref name="onOk"/> runs only if they press OK / Enter.</summary>
+        public void Prompt(string title, string initial, string placeholder, Action<string> onOk)
+        {
+            _promptTitle.text = title;
+            ((Text)_promptField.placeholder).text = placeholder;
+            _promptField.text = initial ?? "";
+            _promptCallback = onOk;
+            _promptModal.SetActive(true);
+            _promptModal.transform.SetAsLastSibling();
+            _promptField.Select();
+            _promptField.ActivateInputField();
+        }
+
+        void SubmitPrompt()
+        {
+            if (!IsTyping) return;
+            var cb = _promptCallback;
+            string text = _promptField.text;
+            ClosePrompt();
+            cb?.Invoke(text);
+        }
+
+        void ClosePrompt()
+        {
+            _promptCallback = null;
+            _promptModal.SetActive(false);
+            if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
+        }
+
+        // ---------------------------------------------------------------- menu, trophies, settings, help
+
+        void BuildMenu()
+        {
+            _menuModal = Modal("Menu", 480, out var box);
+            Title(box, "LOGIC LAB");
+            void Item(string text, UnityAction action) => Btn(box, text, action, 430, 56, 24);
+            Item("Resume", () => _menuModal.SetActive(false));
+            Item("New empty circuit", () => { _menuModal.SetActive(false); Gm.NewCircuit(); });
+            Item("Saved circuits", OpenSaves);
+            Item("Challenges", OpenChallengeList);
+            Item("Trophies", OpenTrophies);
+            Item("Settings", OpenSettings);
+            Item("How to play", () => SetHelpVisible(true));
+            var quit = Btn(box, "Quit to desktop", () => Gm.Quit(), 430, 56, 24);
+            quit.GetComponent<Image>().color = new Color(0.55f, 0.22f, 0.24f);
+        }
+
+        public void OpenMenu() => ShowModal(_menuModal);
+
+        void BuildTrophies()
+        {
+            _trophyModal = Modal("Trophies", 960, out var box);
+            _trophyTitle = Title(box, "TROPHIES");
+            var content = UIObj("List", box);
+            var grid = content.AddComponent<GridLayoutGroup>();
+            grid.cellSize = new Vector2(445, 74);
+            grid.spacing = new Vector2(10, 8);
+            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grid.constraintCount = 2;
+            grid.childAlignment = TextAnchor.UpperCenter;
+            content.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            _trophyContent = content.transform;
+            Btn(box, "Close", () => _trophyModal.SetActive(false), 900, 50);
+        }
+
+        void OpenTrophies()
+        {
+            foreach (Transform child in _trophyContent) Destroy(child.gameObject);
+            foreach (var a in Achievements.All)
+            {
+                bool got = Achievements.IsUnlocked(a.Id);
+                var bg = Panel(_trophyContent, "Trophy", got ? new Color(0.3f, 0.24f, 0.08f) : new Color(0.08f, 0.09f, 0.12f));
+                var t = Label(bg.transform,
+                    got ? $"<color=#FFD24D><b>{a.Title}</b>  <size=15>UNLOCKED</size></color>\n<size=16>{a.Description}</size>"
+                        : $"<color=#8A93A6><b>{a.Title}</b></color>\n<size=16><color=#6B7489>{a.Description}</color></size>",
+                    21, Art.TextColor, TextAnchor.MiddleLeft);
+                Stretch(t.rectTransform, 14);
+            }
+            _trophyTitle.text = $"TROPHIES  <color=#FFD24D>{Achievements.UnlockedCount} / {Achievements.All.Length}</color>";
+            ShowModal(_trophyModal);
+        }
+
+        void BuildSettings()
+        {
+            _settingsModal = Modal("Settings", 640, out var box);
+            Title(box, "SETTINGS");
+
+            var vol = Row(box);
+            _volumeText = Label(vol, "", 24, Art.TextColor, TextAnchor.MiddleLeft);
+            _volumeText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
+            Btn(vol, "-", () => ChangeVolume(-0.1f), 64, 52, 28);
+            Btn(vol, "+", () => ChangeVolume(+0.1f), 64, 52, 28);
+
+            var fs = Row(box);
+            _fullscreenText = Label(fs, "", 24, Art.TextColor, TextAnchor.MiddleLeft);
+            _fullscreenText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
+            Btn(fs, "Toggle (F11)", ToggleFullscreen, 200, 52);
+
+            var pulses = Row(box);
+            _pulsesText = Label(pulses, "", 24, Art.TextColor, TextAnchor.MiddleLeft);
+            _pulsesText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
+            Btn(pulses, "Toggle", () =>
+            {
+                Wire.ShowPulses = !Wire.ShowPulses;
+                PlayerPrefs.SetInt("pulses", Wire.ShowPulses ? 1 : 0);
+                RefreshSettings();
+            }, 200, 52);
+
+            Sub(box, "Saves are stored in:\n<size=15>" + Escape(Application.persistentDataPath) + "</size>");
+            Btn(box, "Close", () => _settingsModal.SetActive(false), 590, 50);
+        }
+
+        void OpenSettings()
+        {
+            RefreshSettings();
+            ShowModal(_settingsModal);
+        }
+
+        void ChangeVolume(float delta)
+        {
+            AudioListener.volume = Mathf.Clamp01(Mathf.Round((AudioListener.volume + delta) * 10f) / 10f);
+            PlayerPrefs.SetFloat("volume", AudioListener.volume);
+            RefreshSettings();
+        }
+
+        void RefreshSettings()
+        {
+            _volumeText.text = $"Volume: <b>{Mathf.RoundToInt(AudioListener.volume * 100)}%</b>";
+            _fullscreenText.text = $"Fullscreen: <b>{(Screen.fullScreen ? "On" : "Off")}</b>";
+            _pulsesText.text = $"Signal pulses on wires: <b>{(Wire.ShowPulses ? "On" : "Off")}</b>";
         }
 
         void BuildHelp()
         {
-            _helpModal = Modal("Help", 980, out var box);
-            var title = Label(box, "WELCOME TO LOGIC LAB", 34, Art.TextColor, TextAnchor.MiddleCenter, FontStyle.Bold);
-            title.gameObject.AddComponent<LayoutElement>().preferredHeight = 48;
-            Label(box, HelpText, 21, Art.TextColor, TextAnchor.UpperLeft);
-            Btn(box, "Let's build!", () => _helpModal.SetActive(false), 930, 54, 24);
-            _helpModal.SetActive(false);
+            _helpModal = Modal("Help", 1180, out var box);
+            Title(box, "HOW TO PLAY LOGIC LAB");
+            Label(box, HelpText, 20, Art.TextColor, TextAnchor.UpperLeft);
+            Btn(box, "Let's build!", () => _helpModal.SetActive(false), 1130, 54, 24);
+        }
+
+        /// <summary>Shows one modal and hides the others.</summary>
+        void ShowModal(GameObject modal)
+        {
+            if (IsTyping) ClosePrompt();
+            foreach (var m in _modals) m.SetActive(m == modal);
+            Sfx.Play("click", 0.3f);
         }
 
         /// <summary>A full-screen dimmer with a centred box that grows to fit its contents.</summary>
@@ -338,10 +734,32 @@ namespace LogicLab
             v.childForceExpandHeight = false;
             panel.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
             box = panel.transform;
+            dim.gameObject.SetActive(false);
+            _modals.Add(dim.gameObject);
             return dim.gameObject;
         }
 
         // ---------------------------------------------------------------- UI helpers
+
+        static Text Title(Transform box, string text)
+        {
+            var t = Label(box, text, 34, Art.TextColor, TextAnchor.MiddleCenter, FontStyle.Bold);
+            t.gameObject.AddComponent<LayoutElement>().preferredHeight = 48;
+            return t;
+        }
+
+        static void Sub(Transform box, string text) => Label(box, text, 19, Art.TextDim, TextAnchor.MiddleCenter);
+
+        static Transform Row(Transform parent)
+        {
+            var row = UIObj("Row", parent);
+            var h = row.AddComponent<HorizontalLayoutGroup>();
+            h.spacing = 10;
+            h.childAlignment = TextAnchor.MiddleLeft;
+            h.childControlWidth = h.childControlHeight = true;
+            h.childForceExpandWidth = h.childForceExpandHeight = false;
+            return row.transform;
+        }
 
         static GameObject UIObj(string name, Transform parent)
         {
@@ -412,18 +830,31 @@ namespace LogicLab
             colors.highlightedColor = Color.white;
             colors.pressedColor = new Color(0.7f, 0.7f, 0.7f);
             colors.selectedColor = new Color(0.92f, 0.92f, 0.92f);
-            colors.disabledColor = new Color(0.5f, 0.5f, 0.5f, 0.5f);
+            colors.disabledColor = new Color(0.5f, 0.5f, 0.5f, 0.45f);
             colors.colorMultiplier = 1.3f;
             btn.colors = colors;
             btn.navigation = new Navigation { mode = Navigation.Mode.None }; // keep Space/arrows for the game
-            btn.onClick.AddListener(() => Sfx.Play("click", 0.4f));
+            btn.onClick.AddListener(() =>
+            {
+                Sfx.Play("click", 0.4f);
+                // Deselect first so Space/Enter don't "press" the button again
+                // (and so a text box the click opens keeps its focus).
+                if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
+            });
             btn.onClick.AddListener(onClick);
-            // Deselect after clicking so Space/Enter don't "press" the button again.
-            btn.onClick.AddListener(() => { if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null); });
 
             var text = Label(img.transform, label, fontSize, Art.TextColor, TextAnchor.MiddleCenter);
             Stretch(text.rectTransform, 4);
             return btn;
+        }
+
+        /// <summary>Enables or greys out a button, including its label.</summary>
+        static void SetEnabled(Button b, bool enabled)
+        {
+            b.interactable = enabled;
+            var t = b.GetComponentInChildren<Text>();
+            if (t != null) t.color = enabled ? Art.TextColor : new Color(0.45f, 0.49f, 0.58f);
+            if (!enabled) b.GetComponent<Image>().color = new Color(0.13f, 0.145f, 0.19f);
         }
 
         static void SetActiveLook(Button b, bool active)

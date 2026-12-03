@@ -25,6 +25,31 @@ namespace LogicLab
             Clips["error"] = Notes("error", new[] { 180f, 140f }, 0.09f, 0.35f, true);
             Clips["success"] = Notes("success", new[] { 523f, 659f, 784f, 1047f }, 0.09f, 0.4f, false);
             Clips["fail"] = Notes("fail", new[] { 392f, 330f, 262f }, 0.11f, 0.35f, true);
+            Clips["achievement"] = Notes("achievement", new[] { 784f, 988f, 1175f, 1568f, 1175f, 1568f }, 0.07f, 0.35f, false);
+            Clips["save"] = Notes("save", new[] { 660f, 880f, 1320f }, 0.05f, 0.3f, false);
+            Clips["load"] = Notes("load", new[] { 1320f, 880f, 990f }, 0.05f, 0.3f, false);
+            Clips["undo"] = Notes("undo", new[] { 600f, 450f }, 0.035f, 0.25f, false);
+        }
+
+        static readonly Dictionary<int, AudioClip> NoteClips = new Dictionary<int, AudioClip>();
+        static float _lastNoteTime;
+        static int _notesThisFrame;
+
+        /// <summary>A buzzer beep. <paramref name="semitones"/> counts up from C4.</summary>
+        public static void PlayNote(int semitones)
+        {
+            if (_src == null) return;
+            // Don't let a huge wall of buzzers at 8x speed turn into noise.
+            if (Time.unscaledTime != _lastNoteTime) { _lastNoteTime = Time.unscaledTime; _notesThisFrame = 0; }
+            if (++_notesThisFrame > 4) return;
+            if (!NoteClips.TryGetValue(semitones, out var clip))
+            {
+                float freq = 261.63f * Mathf.Pow(2f, semitones / 12f);
+                clip = Notes("note" + semitones, new[] { freq }, 0.16f, 0.22f, true);
+                NoteClips[semitones] = clip;
+            }
+            _src.pitch = 1f;
+            _src.PlayOneShot(clip, 0.5f);
         }
 
         public static void Play(string name, float volume = 0.6f)

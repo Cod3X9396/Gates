@@ -32,6 +32,13 @@ namespace LogicLab
         Vector2Int _moveOrigin;
         Vector3 _pressScreen, _lastScreen;
         bool _moved;
+        string _pressSnapshot;   // board before a drag-move, for undo
+        bool _moveRecorded;
+        Part _heldButton;
+
+        // Double-click to label a part
+        Part _lastClickPart;
+        float _lastClickTime;
 
         // Right / middle button state
         bool _rightDown, _rightPanning;
@@ -59,6 +66,25 @@ namespace LogicLab
             var prevGo = new GameObject("WirePreview");
             _preview = Wire.CreateLine(prevGo, 35);
             _preview.enabled = false;
+        }
+
+        /// <summary>Drops any drag in progress (used when the board is rebuilt by undo, load, etc).</summary>
+        public void ResetInteraction()
+        {
+            CancelWire();
+            ReleaseButton();
+            _drag = Drag.None;
+            _movePart = null;
+            _hoverPart = null;
+            _hoverPin = null;
+            _hoverWire = null;
+            _lastClickPart = null;
+        }
+
+        void ReleaseButton()
+        {
+            if (_heldButton != null) _heldButton.SetPressed(false);
+            _heldButton = null;
         }
 
         public void SetTool(ToolMode tool, PartType type = PartType.And)
@@ -117,41 +143,77 @@ namespace LogicLab
         {
             var hud = Gm.Hud;
 
+            // While typing a name, the keyboard belongs to the text box.
+            if (hud.IsTyping)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape)) hud.CloseModals();
+                return;
+            }
+
             if (Input.GetKeyDown(KeyCode.Escape))
             {
                 if (hud.ModalOpen) hud.CloseModals();
                 else if (_drag == Drag.Wire) CancelWire();
-                else SetTool(ToolMode.Select);
+                else if (Tool != ToolMode.Select) SetTool(ToolMode.Select);
+                else hud.OpenMenu();
             }
+            if (Input.GetKeyDown(KeyCode.F11)) hud.ToggleFullscreen();
             if (Input.GetKeyDown(KeyCode.H) || Input.GetKeyDown(KeyCode.F1)) hud.ToggleHelp();
             if (hud.ModalOpen) return;
+
+            bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)
+                        || Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand);
+            bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+
+            if (ctrl)
+            {
+                if (Input.GetKeyDown(KeyCode.Z)) { if (shift) Gm.Redo(); else Gm.Undo(); }
+                if (Input.GetKeyDown(KeyCode.Y)) Gm.Redo();
+                if (Input.GetKeyDown(KeyCode.S)) Gm.QuickSave();
+                if (Input.GetKeyDown(KeyCode.O)) hud.OpenSaves();
+                return;
+            }
 
             if (Input.GetKeyDown(KeyCode.Q)) SetTool(ToolMode.Select);
             if (Input.GetKeyDown(KeyCode.X) || Input.GetKeyDown(KeyCode.Delete)) SetTool(ToolMode.Delete);
 
-            for (int i = 0; i < PartInfo.All.Length && i < 10; i++)
+            // 1-9, 0 pick the first ten parts; Shift+1-4 pick the rest.
+            for (int i = 0; i < 10; i++)
             {
                 var key = i == 9 ? KeyCode.Alpha0 : KeyCode.Alpha1 + i;
-                if (Input.GetKeyDown(key)) SetTool(ToolMode.Place, PartInfo.All[i]);
+                if (!Input.GetKeyDown(key)) continue;
+                int index = shift ? 10 + i : i;
+                if (index < PartInfo.All.Length) SetTool(ToolMode.Place, PartInfo.All[index]);
             }
 
             if (Input.GetKeyDown(KeyCode.Space)) hud.TogglePause();
+            if (Input.GetKeyDown(KeyCode.Period)) Gm.StepOnce();
+            if (Input.GetKeyDown(KeyCode.RightBracket) || Input.GetKeyDown(KeyCode.Equals) || Input.GetKeyDown(KeyCode.KeypadPlus)) Gm.CycleSpeed(+1);
+            if (Input.GetKeyDown(KeyCode.LeftBracket) || Input.GetKeyDown(KeyCode.Minus) || Input.GetKeyDown(KeyCode.KeypadMinus)) Gm.CycleSpeed(-1);
             if (Input.GetKeyDown(KeyCode.T) && Gm.Active != null) Gm.RunTest();
-            if (Input.GetKeyDown(KeyCode.F5)) Gm.SaveSandbox();
-            if (Input.GetKeyDown(KeyCode.F9)) Gm.LoadSandbox();
+            if (Input.GetKeyDown(KeyCode.F5)) Gm.QuickSave();
+            if (Input.GetKeyDown(KeyCode.F9)) hud.OpenSaves();
             if (Input.GetKeyDown(KeyCode.F) || Input.GetKeyDown(KeyCode.Home)) FrameAll();
+            if (Input.GetKeyDown(KeyCode.L) && _hoverPart != null) AskLabel(_hoverPart);
 
-            bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)
-                        || Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand);
-            if (!ctrl)
+            Vector3 move = Vector3.zero;
+            if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) move.y += 1;
+            if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) move.y -= 1;
+            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) move.x -= 1;
+            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) move.x += 1;
+            Cam.transform.position += move.normalized * (Cam.orthographicSize * 1.4f * Time.unscaledDeltaTime);
+        }
+
+        void AskLabel(Part part)
+        {
+            if (part == null) return;
+            if (part.Locked) { Gm.Hud.Toast("Challenge inputs and outputs keep their names."); return; }
+            Gm.Hud.Prompt($"Label this {PartInfo.Name(part.Type)}", part.Label ?? "", "Leave empty to remove the label", text =>
             {
-                Vector3 move = Vector3.zero;
-                if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) move.y += 1;
-                if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) move.y -= 1;
-                if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) move.x -= 1;
-                if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) move.x += 1;
-                Cam.transform.position += move.normalized * (Cam.orthographicSize * 1.4f * Time.unscaledDeltaTime);
-            }
+                if (part == null) return;
+                Gm.RecordUndo();
+                part.SetLabel(text);
+            });
         }
 
         void HandleZoom(bool overUI)
@@ -247,6 +309,13 @@ namespace LogicLab
                         _movePart = part;
                         _moveOrigin = part.Cell;
                         _moveOffset = part.transform.position - mouse;
+                        _pressSnapshot = part.Locked ? null : SaveSystem.ToJson(Circuit);
+                        _moveRecorded = false;
+                        if (part.Type == PartType.Button)
+                        {
+                            _heldButton = part;
+                            part.SetPressed(true);
+                        }
                     }
                     else
                     {
@@ -268,9 +337,15 @@ namespace LogicLab
                     case Drag.Move:
                         if (_moved && _movePart != null && !_movePart.Locked)
                         {
+                            ReleaseButton(); // dragging a button moves it instead of holding it
                             var cell = Snap(mouse + _moveOffset);
                             if (cell != _movePart.Cell && Circuit.CanPlace(cell, _movePart))
                             {
+                                if (!_moveRecorded && _pressSnapshot != null)
+                                {
+                                    Gm.RecordUndo(_pressSnapshot);
+                                    _moveRecorded = true;
+                                }
                                 _movePart.SetCell(cell);
                                 _movePart.RedrawWires();
                             }
@@ -295,6 +370,17 @@ namespace LogicLab
                             if (!_moved)
                             {
                                 if (_movePart.Type == PartType.Switch) _movePart.Toggle();
+                                // Double-click a part to give it a label.
+                                if (_lastClickPart == _movePart && Time.unscaledTime - _lastClickTime < 0.35f)
+                                {
+                                    _lastClickPart = null;
+                                    AskLabel(_movePart);
+                                }
+                                else
+                                {
+                                    _lastClickPart = _movePart;
+                                    _lastClickTime = Time.unscaledTime;
+                                }
                             }
                             else if (_movePart.Locked)
                             {
@@ -309,6 +395,8 @@ namespace LogicLab
                 }
                 _drag = Drag.None;
                 _movePart = null;
+                _pressSnapshot = null;
+                ReleaseButton();
             }
         }
 
@@ -326,8 +414,10 @@ namespace LogicLab
                 Sfx.Play("error", 0.4f);
                 return;
             }
+            Gm.RecordUndo();
             Circuit.AddPart(PlaceType, cell);
             Sfx.Play("place");
+            Achievements.OnPartPlaced(PlaceType, Circuit.Parts.Count);
         }
 
         bool DeleteAt(Vector3 mouse)
@@ -341,6 +431,8 @@ namespace LogicLab
                     Sfx.Play("error", 0.4f);
                     return true;
                 }
+                if (part == _hoverPart) _hoverPart = null;
+                Gm.RecordUndo();
                 Circuit.RemovePart(part);
                 Sfx.Play("delete");
                 return true;
@@ -348,6 +440,8 @@ namespace LogicLab
             var wire = Circuit.WireAt(mouse);
             if (wire != null)
             {
+                if (wire == _hoverWire) _hoverWire = null;
+                Gm.RecordUndo();
                 Circuit.RemoveWire(wire);
                 Sfx.Play("delete", 0.4f);
                 return true;
@@ -394,9 +488,14 @@ namespace LogicLab
         void FinishWire(Vector3 mouse)
         {
             var target = FindTarget(mouse);
-            if (target != null && Circuit.Connect(_wireStart, target) != null)
+            string before = target != null ? SaveSystem.ToJson(Circuit) : null;
+            Wire wire = target != null ? Circuit.Connect(_wireStart, target) : null;
+            if (wire != null)
             {
+                Gm.RecordUndo(before);
                 Sfx.Play("wire");
+                Achievements.OnWireConnected();
+                if (Circuit.HasLoopThrough(wire.From.Owner)) Achievements.Unlock("loop");
             }
             else if (_moved && Circuit.PinAt(mouse) != _wireStart)
             {
@@ -407,7 +506,7 @@ namespace LogicLab
 
         void CancelWire()
         {
-            _preview.enabled = false;
+            if (_preview != null) _preview.enabled = false;
             _wireStart = null;
             if (_drag == Drag.Wire) _drag = Drag.None;
         }
@@ -448,13 +547,16 @@ namespace LogicLab
             if (pin != null)
             {
                 string side = pin.IsInput ? "Input" : "Output";
+                string pinName = PartInfo.PinName(pin.Owner.Type, pin.IsInput, pin.Index);
+                if (pinName.Length > 0) side += " " + pinName;
                 HoverInfo = $"{side} of {PartInfo.Name(pin.Owner.Type)}  ({(pin.Value ? "ON" : "OFF")}) - drag to wire it";
             }
             else if (part != null)
             {
                 string extra = part.Locked ? "  [fixed]" : "";
                 string label = string.IsNullOrEmpty(part.Label) ? "" : $" \"{part.Label}\"";
-                HoverInfo = $"{PartInfo.Name(part.Type)}{label}: {PartInfo.Hint(part.Type)}{extra}";
+                string tip = part.Locked ? "" : "   <color=#6B7489>(double-click or L to label)</color>";
+                HoverInfo = $"{PartInfo.Name(part.Type)}{label}: {PartInfo.Hint(part.Type)}{extra}{tip}";
             }
             else if (wire != null)
             {
@@ -477,12 +579,13 @@ namespace LogicLab
             var cell = Snap(mouse);
             go.transform.position = new Vector3(cell.x, cell.y, 0);
             bool ok = Circuit.CanPlace(cell);
-            var c = ok ? PartInfo.BodyColor(PlaceType) : Art.Danger;
-            c.a = 0.4f;
+            // Lightened so dark parts (like DISPLAY) still show up on the dark board.
+            var c = ok ? Color.Lerp(PartInfo.BodyColor(PlaceType), Color.white, 0.25f) : Art.Danger;
+            c.a = 0.45f;
             _ghost.color = c;
             _ghostText.text = PartInfo.Name(PlaceType);
             _ghostText.color = new Color(1, 1, 1, 0.7f);
-            _ghostText.characterSize = (PlaceType == PartType.Switch || PlaceType == PartType.Clock ? 0.3f : 0.42f) / 6.4f;
+            _ghostText.characterSize = (PartInfo.Name(PlaceType).Length > 4 ? 0.3f : 0.42f) / 6.4f;
         }
     }
 }
