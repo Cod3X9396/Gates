@@ -13,7 +13,9 @@ namespace LogicLab
         Buffer, Button, Buzzer, Display,
         Toggle, Memory,
         Chip,  // a chip; which one is stored by name
-        Rom    // program memory for the computer: 16 instructions
+        Rom,   // program memory for the computer: 16 instructions
+        Number,  // translator: a number you type, out as binary (Param = how many bits)
+        Decimal  // translator: binary in, shown as a normal number (Param = how many bits)
     }
 
     /// <summary>Static facts about each part type: pins, name, colour and logic.</summary>
@@ -25,8 +27,20 @@ namespace LogicLab
             PartType.Switch, PartType.Clock, PartType.Lamp,
             PartType.Not, PartType.And, PartType.Or, PartType.Nand, PartType.Nor, PartType.Xor, PartType.Xnor,
             PartType.Buffer, PartType.Button, PartType.Buzzer, PartType.Display,
-            PartType.Toggle, PartType.Memory, PartType.Rom
+            PartType.Toggle, PartType.Memory, PartType.Rom,
+            PartType.Number, PartType.Decimal
         };
+
+        /// <summary>NUMBER and DECIMAL can have 1 to 16 bit pins ("cells"); 8 when first placed.</summary>
+        public const int MaxBits = 16, DefaultBits = 8;
+
+        /// <summary>The translators: their pin count comes from their Param.</summary>
+        public static bool IsTranslator(PartType t) => t == PartType.Number || t == PartType.Decimal;
+
+        public static int BitsOf(int param) => param <= 0 ? DefaultBits : Mathf.Clamp(param, 1, MaxBits);
+
+        /// <summary>What bit pin <paramref name="index"/> (counted from the top) is worth: the top one is the biggest.</summary>
+        public static int BitValue(int bits, int index) => 1 << (bits - 1 - index);
 
         /// <summary>Every logic gate (the parts challenges can allow).</summary>
         public static readonly PartType[] Gates =
@@ -35,10 +49,12 @@ namespace LogicLab
             PartType.Nand, PartType.Nor, PartType.Xor, PartType.Xnor
         };
 
-        public static int InputCount(PartType t)
+        public static int InputCount(PartType t, int param = 0)
         {
             switch (t)
             {
+                case PartType.Number: return 0;
+                case PartType.Decimal: return BitsOf(param);
                 case PartType.Switch:
                 case PartType.Button:
                 case PartType.Clock: return 0;
@@ -52,11 +68,17 @@ namespace LogicLab
             }
         }
 
-        public static int OutputCount(PartType t) =>
-            t == PartType.Rom ? 6 : t == PartType.Lamp || t == PartType.Buzzer || t == PartType.Display ? 0 : 1;
+        public static int OutputCount(PartType t, int param = 0) =>
+            t == PartType.Number ? BitsOf(param) :
+            t == PartType.Rom ? 6 : t == PartType.Lamp || t == PartType.Buzzer || t == PartType.Display || t == PartType.Decimal ? 0 : 1;
 
         /// <summary>Half the footprint in cells for parts bigger than the usual 2x2 (chips are sized by their pins).</summary>
-        public static Vector2 HalfSize(PartType t) => t == PartType.Rom ? new Vector2(1.5f, 3f) : Vector2.one;
+        public static Vector2 HalfSize(PartType t, int param = 0)
+        {
+            if (t == PartType.Rom) return new Vector2(1.5f, 3f);
+            if (IsTranslator(t)) return new Vector2(1.5f, Mathf.Max(1f, BitsOf(param) / 2f));
+            return Vector2.one;
+        }
 
         public static bool IsGate(PartType t) => System.Array.IndexOf(Gates, t) >= 0;
 
@@ -118,6 +140,8 @@ namespace LogicLab
                 case PartType.Toggle: return "Remembers 1 bit. Flips each time a pulse ENDS (Pulse goes ON, then OFF). Chain them to count in binary! Clear sets it to 0.";
                 case PartType.Memory: return "Remembers 1 bit. While Write is ON it copies Data. When Write turns OFF, it keeps that value.";
                 case PartType.Rom: return "Holds a program of 16 instructions. The address inputs pick one; the outputs show it. Double-click to write the program.";
+                case PartType.Number: return "Translator: turns a normal number into binary, one bit per pin (the top pin is worth the most). Click +1, Shift+click -1, double-click to type a number or change how many bits.";
+                case PartType.Decimal: return "Translator: reads the binary on its pins (the top pin is worth the most) and shows it as a normal number. Double-click to change how many bits.";
             }
             return "";
         }
@@ -143,6 +167,8 @@ namespace LogicLab
                 case PartType.Toggle: return new Color(0.42f, 0.36f, 0.1f);
                 case PartType.Memory: return new Color(0.2f, 0.44f, 0.3f);
                 case PartType.Rom: return new Color(0.16f, 0.2f, 0.32f);
+                case PartType.Number: return new Color(0.16f, 0.3f, 0.4f);
+                case PartType.Decimal: return new Color(0.12f, 0.14f, 0.2f);
             }
             return Color.gray;
         }

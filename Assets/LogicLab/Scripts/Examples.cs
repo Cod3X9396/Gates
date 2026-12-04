@@ -29,6 +29,9 @@ namespace LogicLab
             new Info(ComputerName,
                 "A real, working computer built from chips: program counter, ROM, control unit, adder and registers. Double-click the ROM to program it!",
                 Computer),
+            new Info("Number translator",
+                "Type a number into the NUMBER (double-click it) and watch it turn into binary on the lamps, then back into a number on the DECIMAL.",
+                Translator),
             new Info("Binary counter",
                 "A clock pulses a chain of TOGGLEs. Each one flips when the one before it goes from 1 to 0, so together they count 0-F. Hold Clear to reset.",
                 Counter),
@@ -121,6 +124,22 @@ namespace LogicLab
             W(c, clock, 0, pc, 5);
             W(c, clock, 0, regA, 5);
             W(c, clock, 0, regOut, 5);
+        }
+
+        static void Translator(Circuit c)
+        {
+            var num = c.AddPart(PartType.Number, new Vector2Int(-10, 0), 0, true, null, 8);
+            num.Number = 42;
+            num.SetLabel("Type a number");
+            var dec = c.AddPart(PartType.Decimal, new Vector2Int(10, 0), 0, true, null, 8);
+            dec.SetLabel("Back to a number");
+            for (int i = 0; i < 8; i++)
+            {
+                // Two staggered columns, so the lamps line up with the pins (lamps are taller than a pin's spacing).
+                var lamp = Add(c, PartType.Lamp, i % 2 == 0 ? -2 : 2, i < 4 ? 4 - i : 3 - i);
+                W(c, num, i, lamp, 0);
+                W(c, num, i, dec, i);
+            }
         }
 
         static void Counter(Circuit c)

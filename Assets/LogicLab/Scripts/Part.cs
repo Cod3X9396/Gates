@@ -29,7 +29,35 @@ namespace LogicLab
         public bool Locked;     // challenge terminals can't be moved or deleted
         public string Label;    // e.g. "A", "B", "Sum"
         public bool State;      // switch on/off, button held, or the bit a TOGGLE / MEMORY remembers
-        public int Param;       // CLOCK: speed setting (see ClockSpeeds)
+        public int Param;       // CLOCK: speed setting (see ClockSpeeds). NUMBER / DECIMAL: how many bits
+        public int Number;      // NUMBER: the value it sends out
+
+        /// <summary>NUMBER / DECIMAL: how many bit pins it has.</summary>
+        public int Bits => PartInfo.BitsOf(Param);
+
+        /// <summary>The biggest number a NUMBER can hold with its bits.</summary>
+        public int MaxNumber => (1 << Bits) - 1;
+
+        /// <summary>The number on a DECIMAL's inputs, or -1 for other parts.</summary>
+        public int DecimalValue
+        {
+            get
+            {
+                if (Type != PartType.Decimal) return -1;
+                int v = 0;
+                for (int i = 0; i < Inputs.Length; i++) if (Inputs[i].Value) v |= PartInfo.BitValue(Inputs.Length, i);
+                return v;
+            }
+        }
+
+        /// <summary>Sets a NUMBER's value, wrapping around past its biggest number.</summary>
+        public void SetNumber(int value)
+        {
+            if (Type != PartType.Number) return;
+            int count = MaxNumber + 1;
+            Number = ((value % count) + count) % count;
+            _flash = 1f;
+        }
         public int[] Program = new int[Isa.Size]; // ROM: 16 six-bit instructions
 
         /// <summary>Clock speeds: ticks per half cycle, and their names. 20 ticks = 1 second.</summary>
@@ -70,6 +98,7 @@ namespace LogicLab
 
         public string PinName(bool input, int index)
         {
+            if (PartInfo.IsTranslator(Type)) return $"{PartInfo.BitValue(Bits, index)}s bit";
             if (Type != PartType.Chip) return PartInfo.PinName(Type, input, index);
             var names = input ? Def.inputs : Def.outputs;
             return index < names.Length ? names[index] : "";
@@ -101,10 +130,11 @@ namespace LogicLab
 
         public bool LampLit => Type == PartType.Lamp && Inputs[0].Value;
 
-        public void Build(PartType type, int id, Vector2Int cell, bool animate = true, ChipDef chip = null)
+        public void Build(PartType type, int id, Vector2Int cell, bool animate = true, ChipDef chip = null, int param = 0)
         {
             Type = type;
             Id = id;
+            Param = param;
             name = $"{type} #{id}";
             SetCell(cell);
 
@@ -116,6 +146,11 @@ namespace LogicLab
             if (type == PartType.Rom)
             {
                 BuildRom(animate);
+                return;
+            }
+            if (PartInfo.IsTranslator(type))
+            {
+                BuildTranslator(animate);
                 return;
             }
 
@@ -233,6 +268,53 @@ namespace LogicLab
             _next = new bool[Outputs.Length];
             _pop = animate ? 0f : 1f;
             transform.localScale = Vector3.one * (animate ? 0.6f : 1f);
+        }
+
+        /// <summary>NUMBER and DECIMAL: a tall box with one pin per bit, labelled with what each bit is worth.</summary>
+        void BuildTranslator(bool animate)
+        {
+            int bits = Bits;
+            var half = PartInfo.HalfSize(Type, Param);
+            HalfW = half.x;
+            HalfH = half.y;
+            float w = HalfW * 2f, h = HalfH * 2f;
+            bool number = Type == PartType.Number;
+            _outline = Art.MakeSprite(transform, "Outline", Art.Rounded, new Color(1, 1, 1, 0), new Vector2(w + 0.05f, h + 0.05f), 9);
+            _body = Art.MakeSprite(transform, "Body", Art.Rounded, PartInfo.BodyColor(Type), new Vector2(w - 0.2f, h - 0.2f), 10);
+            Art.MakeSprite(transform, "Shine", Art.Rounded, new Color(1, 1, 1, 0.07f), new Vector2(w - 0.4f, 0.5f), 11, new Vector3(0, HalfH - 0.4f, 0));
+            if (!number)
+                _glow = Art.MakeSprite(transform, "Glow", Art.Glow, new Color(0.4f, 0.9f, 1f, 0f), new Vector2(w + 1f, Mathf.Min(h, 4f) + 1f), 8);
+
+            bool roomy = HalfH > 1f;
+            Art.MakeText(transform, number ? "NUMBER" : "DECIMAL", new Vector3(0, HalfH - 0.38f, 0), 0.2f, Art.TextDim, 30);
+            float shift = number ? -0.22f : 0.22f; // keep the value clear of the pin labels
+            _mainText = Art.MakeText(transform, "0", new Vector3(shift, roomy ? 0.05f : -0.12f, 0), roomy ? 0.62f : 0.42f,
+                number ? Art.TextColor : new Color(0.45f, 0.92f, 1f), 30);
+            if (roomy) _subText = Art.MakeText(transform, "", new Vector3(shift, -HalfH + 0.4f, 0), 0.17f, Art.TextDim, 30);
+
+            var names = new string[bits];
+            for (int i = 0; i < bits; i++)
+            {
+                int v = PartInfo.BitValue(bits, i);
+                names[i] = v < 10000 ? v.ToString() : "b" + (bits - 1 - i);
+            }
+            Inputs = MakeChipPins(number ? new string[0] : names, true);
+            Outputs = MakeChipPins(number ? names : new string[0], false);
+            _next = new bool[Outputs.Length];
+            _pop = animate ? 0f : 1f;
+            transform.localScale = Vector3.one * (animate ? 0.6f : 1f);
+        }
+
+        /// <summary>The binary for a value, in groups of four: "1010 0011".</summary>
+        public static string Binary(int value, int bits)
+        {
+            var sb = new System.Text.StringBuilder();
+            for (int i = bits - 1; i >= 0; i--)
+            {
+                sb.Append(((value >> i) & 1) == 1 ? '1' : '0');
+                if (i > 0 && i % 4 == 0) sb.Append(' ');
+            }
+            return sb.ToString();
         }
 
         /// <summary>Cycles a CLOCK through its speeds.</summary>
@@ -388,6 +470,11 @@ namespace LogicLab
                 case PartType.Rom:
                     Isa.ToPins(Program[RomAddress], _next);
                     break;
+                case PartType.Number:
+                    for (int i = 0; i < _next.Length; i++) _next[i] = (Number & PartInfo.BitValue(_next.Length, i)) != 0;
+                    break;
+                case PartType.Decimal:
+                    break;
                 case PartType.Chip:
                     if (_sim == null) break;
                     for (int i = 0; i < Inputs.Length; i++) _chipIn[i] = Inputs[i].Value;
@@ -451,6 +538,19 @@ namespace LogicLab
                     _mainText.color = Outputs[0].Value ? Art.SignalOn : Art.TextDim;
                     _subText.text = ClockSpeedNames[Mathf.Clamp(Param, 0, ClockSpeedNames.Length - 1)];
                     _body.color = Color.Lerp(PartInfo.BodyColor(Type), Color.white, _flash * 0.35f);
+                    break;
+                case PartType.Number:
+                    _mainText.text = Number.ToString();
+                    if (_subText != null) _subText.text = Binary(Number, Bits);
+                    _body.color = Color.Lerp(PartInfo.BodyColor(Type), Color.white, _flash * 0.3f);
+                    break;
+                case PartType.Decimal:
+                    int dv = DecimalValue;
+                    _mainText.text = dv.ToString();
+                    if (_subText != null) _subText.text = Binary(dv, Bits);
+                    var tg = _glow.color;
+                    tg.a = Mathf.Lerp(tg.a, dv == 0 ? 0.05f : 0.22f, Time.deltaTime * 10f);
+                    _glow.color = tg;
                     break;
                 case PartType.Rom:
                     int addr = RomAddress;

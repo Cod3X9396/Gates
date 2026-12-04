@@ -396,12 +396,26 @@ namespace LogicLab
                         {
                             if (!_moved)
                             {
+                                // (GetKeyUp too: a very quick Shift+click can release Shift in the same frame.)
+                                bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)
+                                                 || Input.GetKeyUp(KeyCode.LeftShift) || Input.GetKeyUp(KeyCode.RightShift);
                                 if (_movePart.Type == PartType.Switch) _movePart.Toggle();
+                                else if (_movePart.Type == PartType.Number)
+                                {
+                                    _movePart.SetNumber(_movePart.Number + (shiftHeld ? -1 : 1));
+                                    Sfx.Play("click", 0.4f);
+                                }
                                 // Double-click a part to give it a label.
                                 if (_lastClickPart == _movePart && Time.unscaledTime - _lastClickTime < 0.35f)
                                 {
                                     _lastClickPart = null;
                                     if (_movePart.Type == PartType.Rom) Gm.Hud.OpenRom(_movePart);
+                                    else if (PartInfo.IsTranslator(_movePart.Type))
+                                    {
+                                        // The two clicks each changed a NUMBER by 1: take that back, then open its settings.
+                                        if (_movePart.Type == PartType.Number) _movePart.SetNumber(_movePart.Number + (shiftHeld ? 2 : -2));
+                                        Gm.Hud.OpenNumberSettings(_movePart);
+                                    }
                                     else if (_movePart.Type == PartType.Clock)
                                     {
                                         Gm.RecordUndo();

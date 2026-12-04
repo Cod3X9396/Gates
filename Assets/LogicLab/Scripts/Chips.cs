@@ -231,6 +231,7 @@ namespace LogicLab
             public ChipSim Sub;
             public int Param;      // clock speed
             public int[] Program;  // ROM
+            public int Number;     // NUMBER: a constant inside a chip
         }
 
         Node[] _nodes;
@@ -258,8 +259,8 @@ namespace LogicLab
                 }
                 else
                 {
-                    ins = PartInfo.InputCount(type);
-                    outs = PartInfo.OutputCount(type);
+                    ins = PartInfo.InputCount(type, pd.param);
+                    outs = PartInfo.OutputCount(type, pd.param);
                 }
                 var n = new Node
                 {
@@ -269,6 +270,7 @@ namespace LogicLab
                     InitialState = pd.state && PartInfo.SavesState(type),
                     Param = pd.param,
                     Program = type == PartType.Rom ? Isa.FromHex(pd.rom) : null,
+                    Number = pd.num,
                 };
                 for (int i = 0; i < ins; i++) n.SrcNode[i] = -1;
                 if (outs > 0 && (PartInfo.IsGate(type) || PartInfo.IsMemory(type))) n.Out[0] = pd.state;
@@ -357,9 +359,13 @@ namespace LogicLab
                         int addr = (n.In[0] ? 8 : 0) | (n.In[1] ? 4 : 0) | (n.In[2] ? 2 : 0) | (n.In[3] ? 1 : 0);
                         Isa.ToPins(n.Program[addr], n.Next);
                         break;
+                    case PartType.Number:
+                        for (int i = 0; i < n.Next.Length; i++) n.Next[i] = (n.Number & PartInfo.BitValue(n.Next.Length, i)) != 0;
+                        break;
                     case PartType.Lamp:
                     case PartType.Buzzer:
                     case PartType.Display:
+                    case PartType.Decimal:
                         break;
                     default:
                         n.Next[0] = PartInfo.Eval(n.Type, n.In.Length > 0 && n.In[0], n.In.Length > 1 && n.In[1]);

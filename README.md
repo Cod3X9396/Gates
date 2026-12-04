@@ -7,6 +7,8 @@ wire them into lamps, buzzers and hex displays, and watch glowing signal pulses 
 
 - **Guide: build a computer.** 13 chapters take you from one gate to a **working, programmable 4-bit computer**,
   explaining each idea and unlocking ready-made chips (adders, registers, a program counter) as you solve the steps.
+- **Translators:** **NUMBER** turns a number you type into binary, and **DECIMAL** turns binary back into a number.
+  Choose how many bits (pins) each one has, from 1 to 16.
 - **Sandbox:** build anything. Save up to **5 named circuits**, with undo/redo and adjustable simulation speed.
 - **Chips:** like `def` in Python. Turn any circuit into one reusable part and stack it as many times as you like.
 - **Examples:** ready-made circuits (binary counter, memory latch, music box, full adder...) to load and take apart.
@@ -55,13 +57,15 @@ Press the **▶ Play** button at the top-center of the Unity window. That's it. 
 
 | Action | Control |
 |---|---|
-| Choose a part | Click it on the bottom bar, or press **1**-**0** (and **Shift+1**-**6** for BUF, BUTTON, BUZZER, DISPLAY, TOGGLE, MEMORY) |
+| Choose a part | Click it on the bottom bar, or press **1**-**0** (and **Shift+1**-**9** for BUF, BUTTON, BUZZER, DISPLAY, TOGGLE, MEMORY, ROM, NUMBER, DECIMAL) |
 | Place it | Left-click on the board |
 | Wire two parts | Drag from a dot on the **right** side of a part (output) to a dot on the **left** side of another (input) |
 | Flip a switch / press a button | Click it / hold the mouse down on it |
 | Label a part | Double-click it, or hover it and press **L** |
 | Change a CLOCK's speed | Double-click it (1/4 Hz to 5 Hz) |
 | Write a program into a ROM | Double-click the ROM |
+| Change a NUMBER | Click it (+1), Shift+click (-1), or double-click to type a number |
+| Change how many bits a NUMBER / DECIMAL has | Double-click it, then **-** / **+** |
 | The step-by-step computer guide | **Guide** button (top bar) |
 | Your chips (make, place, edit) | **CHIPS** button or **C** |
 | Undo / redo | **Ctrl+Z** / **Ctrl+Y** |
@@ -94,6 +98,11 @@ Loading a slot can be undone with Ctrl+Z. Whatever is on the board is also kept 
 - **TOGGLE** remembers one bit and flips it each time a pulse *ends* (its Pulse input goes ON, then OFF).
   Its **Clear** input sets it back to 0.
 - **MEMORY** remembers one bit: while **Write** is ON it copies **Data**; when Write turns OFF it keeps that value.
+- **NUMBER** and **DECIMAL** are translators. NUMBER sends a number out as binary, one bit per pin, and DECIMAL
+  reads binary on its pins and shows the number. The top pin is worth the most (with 8 bits: 128, 64, 32, 16, 8, 4, 2, 1),
+  and each pin is labelled with its value. Double-click either one to pick how many bits it has (1 to 16, 8 to start):
+  more bits means more pins and bigger numbers. Pins are added or removed at the top, so your wires stay on the same bits.
+  Type a number too big for the bits and the NUMBER grows to fit. Load **Examples > Number translator** to try it.
 - **ROM** holds a 16-line program. Its 4 inputs pick a line (the address) and its 6 outputs show that line's
   instruction: 2 opcode bits and a 4-bit number. Double-click it to write the program.
 

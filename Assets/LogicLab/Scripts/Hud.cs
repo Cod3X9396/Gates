@@ -50,6 +50,12 @@ namespace LogicLab
 
         // ROM editor
         GameObject _romModal;
+
+        // NUMBER / DECIMAL settings
+        GameObject _numModal, _numFieldRow;
+        Part _numPart;
+        Text _numTitle, _numInfo, _numBits;
+        InputField _numField;
         Part _romPart;
         bool _romUndoRecorded;
         readonly Image[] _romRows = new Image[Isa.Size];
@@ -78,7 +84,7 @@ namespace LogicLab
 
         const string HelpText =
             "<b>BUILDING</b>\n" +
-            "•  Pick a part on the bottom bar (keys <b>1</b>-<b>0</b>, <b>Shift+1</b>-<b>6</b>), then click the board to place it.\n" +
+            "•  Pick a part on the bottom bar (keys <b>1</b>-<b>0</b>, <b>Shift+1</b>-<b>9</b>), then click the board to place it.\n" +
             "•  <b>Wire</b> parts by dragging from a dot on the RIGHT of a part (output) to a dot on the LEFT of another (input).\n" +
             "•  <b>Click a SWITCH</b> to flip it. <b>Hold a BUTTON</b> to press it. <b>Drag</b> a part to move it.\n" +
             "•  <b>Right-click</b> a part or wire to delete it (or use the Delete tool, <b>X</b>).\n" +
@@ -93,6 +99,7 @@ namespace LogicLab
             "•  Wire a NOT gate's output back into its own input: a blinker!  Two NORs in a loop make a memory latch.\n" +
             "•  BUZZERS play a different note depending on how high they sit. Feed them from clocks to make music.\n" +
             "•  TOGGLE and MEMORY parts <b>remember</b> a bit. Chain TOGGLEs into a DISPLAY to build a counter!\n" +
+            "•  <b>NUMBER</b> turns a number into binary and <b>DECIMAL</b> turns binary back. Double-click either to pick how many bits.\n" +
             "•  <b>Guide</b>: build a real computer step by step, unlocking chips as you go. Then program it!\n" +
             "•  Stuck or curious? Load a ready-made circuit from <b>Examples</b> and take it apart.\n" +
             "•  <b>CHIPS</b> (<b>C</b>): turn any circuit into one reusable part. Switches become its inputs, lamps its outputs.\n" +
@@ -125,6 +132,7 @@ namespace LogicLab
             BuildChips();
             BuildGuide();
             BuildRom();
+            BuildNumberSettings();
             BuildSaves();
             BuildTrophies();
             BuildSettings();
@@ -350,22 +358,22 @@ namespace LogicLab
             _toolbar = bar.rectTransform;
             Place(bar.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 14), new Vector2(100, 92));
             var h = bar.gameObject.AddComponent<HorizontalLayoutGroup>();
-            h.padding = new RectOffset(10, 10, 10, 10);
-            h.spacing = 6;
+            h.padding = new RectOffset(8, 8, 10, 10);
+            h.spacing = 4;
             h.childAlignment = TextAnchor.MiddleCenter;
             h.childControlWidth = h.childControlHeight = true;
             h.childForceExpandWidth = h.childForceExpandHeight = false;
             var fit = bar.gameObject.AddComponent<ContentSizeFitter>();
             fit.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-            _selectBtn = Btn(bar.transform, "Select\n<size=14><color=#8A93A6>Q</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Select), 84, 72, 19);
-            _deleteBtn = Btn(bar.transform, "Delete\n<size=14><color=#8A93A6>X</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Delete), 84, 72, 19);
-            _undoBtn = Btn(bar.transform, "Undo\n<size=14><color=#8A93A6>Ctrl+Z</color></size>", () => Gm.Undo(), 78, 72, 18);
-            _redoBtn = Btn(bar.transform, "Redo\n<size=14><color=#8A93A6>Ctrl+Y</color></size>", () => Gm.Redo(), 78, 72, 18);
+            _selectBtn = Btn(bar.transform, "Select\n<size=14><color=#8A93A6>Q</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Select), 74, 72, 18);
+            _deleteBtn = Btn(bar.transform, "Delete\n<size=14><color=#8A93A6>X</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Delete), 74, 72, 18);
+            _undoBtn = Btn(bar.transform, "Undo\n<size=14><color=#8A93A6>Ctrl+Z</color></size>", () => Gm.Undo(), 68, 72, 17);
+            _redoBtn = Btn(bar.transform, "Redo\n<size=14><color=#8A93A6>Ctrl+Y</color></size>", () => Gm.Redo(), 68, 72, 17);
 
             for (int i = 0; i < PartInfo.All.Length; i++)
             {
-                if (i == 0 || i == 3 || i == 10 || i == 14)
+                if (i == 0 || i == 3 || i == 10 || i == 14 || i == 17)
                 {
                     var gap = UIObj("Gap", bar.transform);
                     gap.AddComponent<LayoutElement>().preferredWidth = 8;
@@ -373,22 +381,22 @@ namespace LogicLab
                 var type = PartInfo.All[i];
                 string key = i < 9 ? (i + 1).ToString() : i == 9 ? "0" : "Shift+" + (i - 9);
                 string name = PartInfo.Name(type);
-                int size = name.Length > 5 ? 15 : name.Length > 4 ? 17 : 19;
+                int size = name.Length > 6 ? 13 : name.Length > 5 ? 14 : name.Length > 4 ? 16 : 18;
                 var b = Btn(bar.transform, $"<size={size}>{name}</size>\n<size=13><color=#8A93A6>{key}</color></size>",
-                    () => Gm.Board.SetTool(Board.ToolMode.Place, type), 82, 72, 19);
+                    () => Gm.Board.SetTool(Board.ToolMode.Place, type), 68, 72, 18);
                 // a coloured strip matching the part
                 var strip = Panel(b.transform, "Strip", PartInfo.BodyColor(type));
                 strip.raycastTarget = false;
-                Place(strip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(62, 6));
+                Place(strip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(52, 6));
                 _partButtons[type] = b;
             }
 
             var chipGap = UIObj("Gap", bar.transform);
             chipGap.AddComponent<LayoutElement>().preferredWidth = 8;
-            _chipsBtn = Btn(bar.transform, "<size=17><b>CHIPS</b></size>\n<size=13><color=#8A93A6>C</color></size>", OpenChips, 82, 72, 19);
+            _chipsBtn = Btn(bar.transform, "<size=16><b>CHIPS</b></size>\n<size=13><color=#8A93A6>C</color></size>", OpenChips, 70, 72, 18);
             var chipStrip = Panel(_chipsBtn.transform, "Strip", new Color(0.55f, 0.75f, 1f));
             chipStrip.raycastTarget = false;
-            Place(chipStrip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(62, 6));
+            Place(chipStrip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(52, 6));
         }
 
         void BuildChallengePanel()
@@ -789,6 +797,125 @@ namespace LogicLab
                     Btn(prow, "Check", () => { Gm.CheckProgram(p); OpenChapter(keep); }, 140, 44);
                     break;
             }
+        }
+
+        // ---------------------------------------------------------------- NUMBER / DECIMAL settings
+
+        void BuildNumberSettings()
+        {
+            _numModal = Modal("Translator", 660, out var box);
+            _numTitle = Title(box, "NUMBER");
+            _numInfo = Label(box, "", 20, Art.TextDim, TextAnchor.MiddleCenter);
+
+            var bg = Panel(box, "Input", new Color(0.05f, 0.06f, 0.08f));
+            bg.gameObject.AddComponent<LayoutElement>().preferredHeight = 64;
+            _numField = bg.gameObject.AddComponent<InputField>();
+            _numField.targetGraphic = bg;
+            var text = Label(bg.transform, "", 30, Art.TextColor, TextAnchor.MiddleCenter, FontStyle.Bold);
+            text.supportRichText = false;
+            Stretch(text.rectTransform, 14);
+            var ph = Label(bg.transform, "Type a number", 26, new Color(0.45f, 0.5f, 0.6f), TextAnchor.MiddleCenter, FontStyle.Italic);
+            Stretch(ph.rectTransform, 14);
+            _numField.textComponent = text;
+            _numField.placeholder = ph;
+            _numField.contentType = InputField.ContentType.IntegerNumber;
+            _numField.characterLimit = 6;
+            _numField.caretColor = Art.TextColor;
+            _numField.customCaretColor = true;
+            _numField.selectionColor = new Color(0.25f, 0.55f, 0.95f, 0.5f);
+            _numField.onEndEdit.AddListener(ApplyNumberText);
+            _numFieldRow = bg.gameObject;
+
+            var row = Row(box);
+            row.GetComponent<HorizontalLayoutGroup>().childAlignment = TextAnchor.MiddleCenter;
+            var cap = Label(row, "Bits (one pin each):", 22, Art.TextColor, TextAnchor.MiddleRight);
+            cap.gameObject.AddComponent<LayoutElement>().preferredWidth = 250;
+            Btn(row, "-", () => ChangeBits(-1), 60, 52, 28);
+            _numBits = Label(row, "8", 30, Art.TextColor, TextAnchor.MiddleCenter, FontStyle.Bold);
+            _numBits.gameObject.AddComponent<LayoutElement>().preferredWidth = 70;
+            Btn(row, "+", () => ChangeBits(+1), 60, 52, 28);
+
+            var done = Btn(box, "<b>Done</b>", CloseNumberSettings, 610, 52);
+            done.GetComponent<Image>().color = new Color(0.2f, 0.55f, 0.35f);
+        }
+
+        public void OpenNumberSettings(Part part)
+        {
+            if (part == null || !PartInfo.IsTranslator(part.Type)) return;
+            _numPart = part;
+            bool number = part.Type == PartType.Number;
+            _numFieldRow.SetActive(number);
+            _numField.text = part.Number.ToString();
+            RefreshNumberSettings();
+            ShowModal(_numModal);
+            if (number)
+            {
+                _numField.Select();
+                _numField.ActivateInputField();
+            }
+        }
+
+        void ApplyNumberText(string typed)
+        {
+            if (_numPart == null || _numPart.Type != PartType.Number) return;
+            if (!int.TryParse((typed ?? "").Trim(), out int value)) { RefreshNumberSettings(); return; }
+            int biggest = (1 << PartInfo.MaxBits) - 1;
+            if (value < 0) value = 0;
+            if (value > biggest)
+            {
+                Toast($"The biggest number {PartInfo.MaxBits} bits can hold is {biggest}.", Art.Danger);
+                value = biggest;
+            }
+            if (value == _numPart.Number) { RefreshNumberSettings(); return; }
+            // Not enough bits for this number? Add more pins so it fits.
+            int needed = 1;
+            while ((1 << needed) - 1 < value) needed++;
+            if (needed > _numPart.Bits)
+            {
+                var grown = Gm.ResizePart(_numPart, needed);
+                if (grown == _numPart) { RefreshNumberSettings(); return; } // no room
+                _numPart = grown;
+                Toast($"{value} needs {needed} bits, so the NUMBER grew to {needed} pins.");
+            }
+            else Gm.RecordUndo();
+            _numPart.SetNumber(value);
+            RefreshNumberSettings();
+        }
+
+        void ChangeBits(int delta)
+        {
+            if (_numPart == null) { _numModal.SetActive(false); return; }
+            _numPart = Gm.ResizePart(_numPart, _numPart.Bits + delta);
+            Sfx.Play("click", 0.4f);
+            RefreshNumberSettings();
+        }
+
+        void RefreshNumberSettings()
+        {
+            if (_numPart == null) return;
+            bool number = _numPart.Type == PartType.Number;
+            int bits = _numPart.Bits, max = _numPart.MaxNumber;
+            _numTitle.text = number ? "NUMBER  <size=20><color=#9AA3B5>number to binary</color></size>"
+                                    : "DECIMAL  <size=20><color=#9AA3B5>binary to number</color></size>";
+            _numBits.text = bits.ToString();
+            if (number)
+            {
+                _numField.text = _numPart.Number.ToString();
+                _numInfo.text = $"<b>{_numPart.Number}</b> in binary is <b><color=#5CFF94>{Part.Binary(_numPart.Number, bits)}</color></b>\n" +
+                                $"<size=16>{bits} bits hold 0 to {max}. Each pin is one bit; the top pin is worth {PartInfo.BitValue(bits, 0)}.</size>";
+            }
+            else
+            {
+                int v = _numPart.DecimalValue;
+                _numInfo.text = $"Showing <b>{v}</b>  (binary <b><color=#5CFF94>{Part.Binary(v, bits)}</color></b>)\n" +
+                                $"<size=16>{bits} input pins read 0 to {max}. The top pin is worth {PartInfo.BitValue(bits, 0)}.</size>";
+            }
+        }
+
+        void CloseNumberSettings()
+        {
+            if (_numFieldRow.activeSelf) ApplyNumberText(_numField.text);
+            _numModal.SetActive(false);
         }
 
         // ---------------------------------------------------------------- ROM program editor

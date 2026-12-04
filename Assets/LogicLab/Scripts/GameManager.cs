@@ -222,6 +222,55 @@ namespace LogicLab
 
         // ---------------------------------------------------------------- undo / redo
 
+        /// <summary>
+        /// Gives a NUMBER or DECIMAL a different number of bit pins. The part is rebuilt in the same spot.
+        /// Pins are added or removed at the TOP (the biggest bits), so every wire stays on the bit with
+        /// the same value: the 1s wire stays on the 1s pin. Returns the new part (or the old one if there's no room).
+        /// </summary>
+        public Part ResizePart(Part part, int bits)
+        {
+            if (part == null || !PartInfo.IsTranslator(part.Type)) return part;
+            bits = Mathf.Clamp(bits, 1, PartInfo.MaxBits);
+            if (bits == part.Bits) return part;
+            var half = PartInfo.HalfSize(part.Type, bits);
+            if (!Circuit.CanPlace(part.Cell, half.x, half.y, part))
+            {
+                Hud.Toast("No room to make it taller here. Move it somewhere emptier first.", Art.Danger);
+                Sfx.Play("error");
+                return part;
+            }
+            RecordUndo();
+
+            int shift = bits - part.Bits; // pin i (from the top) becomes pin i + shift
+            var wires = new List<(int fromPart, int fromPin, int toPart, int toPin)>();
+            foreach (var w in part.AllWires())
+            {
+                int fromPin = w.From.Owner == part ? w.From.Index + shift : w.From.Index;
+                int toPin = w.To.Owner == part ? w.To.Index + shift : w.To.Index;
+                if (fromPin < 0 || toPin < 0) continue; // that bit was removed
+                wires.Add((w.From.Owner.Id, fromPin, w.To.Owner.Id, toPin));
+            }
+            int id = part.Id, number = part.Number;
+            var cell = part.Cell;
+            string label = part.Label;
+            bool locked = part.Locked;
+            var type = part.Type;
+            Circuit.RemovePart(part);
+
+            var fresh = Circuit.AddPart(type, cell, id, false, null, bits);
+            fresh.Locked = locked;
+            fresh.SetLabel(label);
+            fresh.Number = number & fresh.MaxNumber; // fewer bits drop the biggest ones, like the pins
+            foreach (var (fromPart, fromPin, toPart, toPin) in wires)
+            {
+                var a = Circuit.FindPart(fromPart);
+                var b = Circuit.FindPart(toPart);
+                if (a == null || b == null || fromPin >= a.Outputs.Length || toPin >= b.Inputs.Length) continue;
+                Circuit.Connect(a.Outputs[fromPin], b.Inputs[toPin]);
+            }
+            return fresh;
+        }
+
         /// <summary>Call BEFORE changing the board so the change can be undone.</summary>
         public void RecordUndo() => RecordUndo(SaveSystem.ToJson(Circuit));
 

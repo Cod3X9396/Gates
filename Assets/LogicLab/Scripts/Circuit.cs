@@ -65,14 +65,14 @@ namespace LogicLab
 
         // ---------------------------------------------------------------- building
 
-        public Part AddPart(PartType type, Vector2Int cell, int id = 0, bool animate = true, ChipDef chip = null)
+        public Part AddPart(PartType type, Vector2Int cell, int id = 0, bool animate = true, ChipDef chip = null, int param = 0)
         {
             if (id <= 0) id = _nextId;
             _nextId = Mathf.Max(_nextId, id + 1);
             var go = new GameObject();
             go.transform.SetParent(_partRoot, false);
             var part = go.AddComponent<Part>();
-            part.Build(type, id, cell, animate, chip);
+            part.Build(type, id, cell, animate, chip, param);
             Parts.Add(part);
             return part;
         }

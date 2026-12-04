@@ -17,6 +17,7 @@ namespace LogicLab
         public string chip;   // for chips: the chip's name in the library
         public int param;     // for clocks: the speed setting
         public string rom;    // for ROMs: the program as hex
+        public int num;       // for NUMBER parts: the value
     }
 
     [Serializable]
@@ -69,7 +70,8 @@ namespace LogicLab
                     state = PartInfo.SavesState(p.Type) ? p.State : PartInfo.IsGate(p.Type) && p.Outputs[0].Value, locked = p.Locked, label = p.Label,
                     chip = p.Type == PartType.Chip ? p.ChipName : null,
                     param = p.Param,
-                    rom = p.Type == PartType.Rom ? Isa.ToHex(p.Program) : null
+                    rom = p.Type == PartType.Rom ? Isa.ToHex(p.Program) : null,
+                    num = p.Number
                 });
             foreach (var w in c.Wires)
                 data.wires.Add(new WireData
@@ -98,7 +100,7 @@ namespace LogicLab
                     def = Chips.Find(pd.chip);
                     if (def == null) { MissingChips++; continue; } // the chip was deleted from the library
                 }
-                var p = c.AddPart((PartType)pd.type, new Vector2Int(pd.x, pd.y), pd.id, animate, def);
+                var p = c.AddPart((PartType)pd.type, new Vector2Int(pd.x, pd.y), pd.id, animate, def, pd.param);
                 p.State = pd.state && PartInfo.SavesState(p.Type);
                 // Gates store their output and memory parts their bit, so latches and counters come back as they were.
                 if (PartInfo.IsGate(p.Type) || PartInfo.IsMemory(p.Type)) p.SetOutput(pd.state);
@@ -106,6 +108,7 @@ namespace LogicLab
                 p.SetLabel(pd.label);
                 p.Param = pd.param;
                 if (p.Type == PartType.Rom) p.Program = Isa.FromHex(pd.rom);
+                if (p.Type == PartType.Number) p.Number = Mathf.Clamp(pd.num, 0, p.MaxNumber);
             }
             foreach (var wd in data.wires)
             {
