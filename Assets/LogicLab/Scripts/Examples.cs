@@ -29,6 +29,12 @@ namespace LogicLab
             new Info(ComputerName,
                 "A real, working computer built from chips: program counter, ROM, control unit, adder and registers. Double-click the ROM to program it!",
                 Computer),
+            new Info("Catch the dot (game)",
+                "Steer the yellow dot with the arrow keys and catch the pink one. Each catch scores a point and moves it somewhere random. Enter resets the score.",
+                CatchGame),
+            new Info("Drawing pad",
+                "Move with the arrow keys and hold Enter to draw. The CLEAR button wipes the screen.",
+                DrawingPad),
             new Info("Number translator",
                 "Type a number into the NUMBER (double-click it) and watch it turn into binary on the lamps, then back into a number on the DECIMAL.",
                 Translator),
@@ -124,6 +130,49 @@ namespace LogicLab
             W(c, clock, 0, pc, 5);
             W(c, clock, 0, regA, 5);
             W(c, clock, 0, regOut, 5);
+        }
+
+        static Part Bits(Circuit c, PartType t, int bits, int x, int y, string label)
+        {
+            var p = c.AddPart(t, new Vector2Int(x, y), 0, true, null, bits);
+            p.SetLabel(label);
+            return p;
+        }
+
+        /// <summary>A KEYPAD driving two 3-bit COUNTERs, which steer the yellow dot on a SCREEN.</summary>
+        static (Part pad, Part screen) Steering(Circuit c)
+        {
+            var pad = Add(c, PartType.Keypad, -16, 1);
+            var x = Bits(c, PartType.Counter, 3, -8, 4, "X");
+            var y = Bits(c, PartType.Counter, 3, -8, -1, "Y");
+            var screen = Add(c, PartType.Screen, 4, 0);
+            x.Number = y.Number = 3;
+            W(c, pad, 3, x, 0); W(c, pad, 2, x, 1); // right = +1, left = -1
+            W(c, pad, 0, y, 0); W(c, pad, 1, y, 1); // up = +1, down = -1
+            for (int i = 0; i < 3; i++) { W(c, x, i, screen, i); W(c, y, i, screen, 3 + i); }
+            return (pad, screen);
+        }
+
+        static void CatchGame(Circuit c)
+        {
+            var (pad, screen) = Steering(c);
+            var random = Bits(c, PartType.Random, 6, -8, -7, "Where the pink dot goes");
+            random.Number = 46; // x 5, y 6
+            for (int i = 0; i < 6; i++) W(c, random, i, screen, 6 + i);
+            var score = Bits(c, PartType.Counter, 6, 14, 0, "");
+            var shown = Bits(c, PartType.Decimal, 6, 20, 0, "SCORE");
+            for (int i = 0; i < 6; i++) W(c, score, i, shown, i);
+            W(c, screen, 0, random, 0); // a catch moves the pink dot...
+            W(c, screen, 0, score, 0);  // ...and scores a point
+            W(c, screen, 0, Add(c, PartType.Buzzer, 14, 6), 0);
+            W(c, pad, 4, score, 2);
+        }
+
+        static void DrawingPad(Circuit c)
+        {
+            var (pad, screen) = Steering(c);
+            W(c, pad, 4, screen, 12);
+            W(c, Add(c, PartType.Button, -8, -6, "CLEAR"), 0, screen, 13);
         }
 
         static void Translator(Circuit c)

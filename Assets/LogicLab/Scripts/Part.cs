@@ -30,9 +30,23 @@ namespace LogicLab
         public string Label;    // e.g. "A", "B", "Sum"
         public bool State;      // switch on/off, button held, or the bit a TOGGLE / MEMORY remembers
         public int Param;       // CLOCK: speed setting (see ClockSpeeds). NUMBER / DECIMAL: how many bits
-        public int Number;      // NUMBER: the value it sends out
+        public int Number;      // NUMBER, RANDOM, COUNTER: the value it sends out
 
-        /// <summary>NUMBER / DECIMAL: how many bit pins it has.</summary>
+        /// <summary>SCREEN only: its pixels and dots.</summary>
+        public PixelScreen Screen { get; private set; }
+        readonly SpriteRenderer[] _pixels = new SpriteRenderer[PixelScreen.Size * PixelScreen.Size];
+        bool[] _screenIn;
+
+        // KEYPAD: one bit per key, in pin order
+        SpriteRenderer[] _pads;
+        int _keys, _mousePad, _tapped; // _tapped remembers presses shorter than a tick
+        bool _lastDown;
+        int _wake;                     // ticks left in which pulses are ignored after a load
+
+        /// <summary>True when the player has box-selected this part.</summary>
+        public bool Selected;
+
+        /// <summary>How many bit pins a NUMBER, DECIMAL, RANDOM or COUNTER has.</summary>
         public int Bits => PartInfo.BitsOf(Param);
 
         /// <summary>The biggest number a NUMBER can hold with its bits.</summary>
@@ -98,7 +112,7 @@ namespace LogicLab
 
         public string PinName(bool input, int index)
         {
-            if (PartInfo.IsTranslator(Type)) return $"{PartInfo.BitValue(Bits, index)}s bit";
+            if (PartInfo.HasBits(Type) && !(input && PartInfo.RemembersNumber(Type))) return $"{PartInfo.BitValue(Bits, index)}s bit";
             if (Type != PartType.Chip) return PartInfo.PinName(Type, input, index);
             var names = input ? Def.inputs : Def.outputs;
             return index < names.Length ? names[index] : "";
@@ -148,9 +162,19 @@ namespace LogicLab
                 BuildRom(animate);
                 return;
             }
-            if (PartInfo.IsTranslator(type))
+            if (PartInfo.HasBits(type))
             {
-                BuildTranslator(animate);
+                BuildBitsPart(animate);
+                return;
+            }
+            if (type == PartType.Screen)
+            {
+                BuildScreen(animate);
+                return;
+            }
+            if (type == PartType.Keypad)
+            {
+                BuildKeypad(animate);
                 return;
             }
 
@@ -270,26 +294,111 @@ namespace LogicLab
             transform.localScale = Vector3.one * (animate ? 0.6f : 1f);
         }
 
-        /// <summary>NUMBER and DECIMAL: a tall box with one pin per bit, labelled with what each bit is worth.</summary>
-        void BuildTranslator(bool animate)
+        static readonly Color DotA = new Color(1f, 0.87f, 0.3f), DotB = new Color(1f, 0.42f, 0.75f);
+        static readonly Color PixelOff = new Color(0.09f, 0.11f, 0.15f), PixelLit = new Color(0.3f, 0.8f, 0.5f);
+
+        /// <summary>The outline, body and highlight shared by the bigger parts.</summary>
+        void BuildBox(Vector2 half)
+        {
+            HalfW = half.x;
+            HalfH = half.y;
+            float w = HalfW * 2f, h = HalfH * 2f;
+            _outline = Art.MakeSprite(transform, "Outline", Art.Rounded, new Color(1, 1, 1, 0), new Vector2(w + 0.05f, h + 0.05f), 9);
+            _body = Art.MakeSprite(transform, "Body", Art.Rounded, PartInfo.BodyColor(Type), new Vector2(w - 0.2f, h - 0.2f), 10);
+        }
+
+        void BuildScreen(bool animate)
+        {
+            BuildBox(PartInfo.HalfSize(Type));
+            const float pitch = 0.96f;
+            var centre = new Vector3(0.1f, 0f, 0f);
+            Art.MakeSprite(transform, "Glass", Art.Rounded, new Color(0.03f, 0.04f, 0.06f), Vector2.one * (pitch * PixelScreen.Size + 0.25f), 11, centre);
+            for (int i = 0; i < _pixels.Length; i++)
+            {
+                float x = (i % PixelScreen.Size - 3.5f) * pitch, y = (i / PixelScreen.Size - 3.5f) * pitch;
+                _pixels[i] = Art.MakeSprite(transform, "Pixel", Art.Square, PixelOff, Vector2.one * (pitch - 0.08f), 12, centre + new Vector3(x, y, 0));
+            }
+
+            string[] names = { "X4", "X2", "X1", "Y4", "Y2", "Y1", "X4", "X2", "X1", "Y4", "Y2", "Y1", "DRAW", "CLR" };
+            Inputs = MakeChipPins(names, true, 0.62f, i => i < 6 ? DotA : i < 12 ? DotB : Color.white);
+            Outputs = MakeChipPins(new[] { "HIT" }, false);
+            Screen = new PixelScreen();
+            _screenIn = new bool[Inputs.Length];
+            _next = new bool[1];
+            _pop = animate ? 0f : 1f;
+            transform.localScale = Vector3.one * (animate ? 0.6f : 1f);
+        }
+
+        static readonly Vector2[] PadSpots =
+            { new Vector2(-0.55f, 1.3f), new Vector2(-0.55f, -0.3f), new Vector2(-1.35f, 0.5f), new Vector2(0.25f, 0.5f), new Vector2(-0.55f, -1.5f) };
+
+        void BuildKeypad(bool animate)
+        {
+            BuildBox(PartInfo.HalfSize(Type));
+            Art.MakeText(transform, "KEYPAD", new Vector3(-0.55f, 2.05f, 0), 0.22f, Art.TextDim, 30);
+            _pads = new SpriteRenderer[5];
+            float[] turn = { 90f, -90f, 180f, 0f };
+            for (int i = 0; i < 5; i++)
+            {
+                _pads[i] = Art.MakeSprite(transform, "Pad", Art.Circle, Color.gray, Vector2.one * 0.78f, 12, PadSpots[i]);
+                var t = Art.MakeText(transform, i < 4 ? ">" : "FIRE", PadSpots[i], i < 4 ? 0.5f : 0.2f, Color.white, 30);
+                if (i < 4) t.transform.localRotation = Quaternion.Euler(0, 0, turn[i]);
+            }
+            Inputs = new Pin[0];
+            Outputs = MakeChipPins(PartInfo.KeypadPins, false);
+            _next = new bool[5];
+            _pop = animate ? 0f : 1f;
+            transform.localScale = Vector3.one * (animate ? 0.6f : 1f);
+        }
+
+        /// <summary>Which keypad button is at a world position, or -1.</summary>
+        public int PadAt(Vector2 world)
+        {
+            if (Type != PartType.Keypad) return -1;
+            Vector2 local = world - (Vector2)transform.position;
+            for (int i = 0; i < PadSpots.Length; i++) if (Vector2.Distance(local, PadSpots[i]) < 0.42f) return i;
+            return -1;
+        }
+
+        /// <summary>Holds one keypad button with the mouse; -1 lets go.</summary>
+        public void PressPad(int pad)
+        {
+            int mask = pad < 0 ? 0 : 1 << pad;
+            if (mask != 0 && mask != _mousePad) Sfx.Play("click", 0.3f);
+            _tapped |= mask;
+            _mousePad = mask;
+        }
+
+        /// <summary>The keyboard keys held right now, one bit per pin.</summary>
+        public void SetKeys(int mask)
+        {
+            _tapped |= mask & ~_keys;
+            _keys = mask;
+        }
+
+        /// <summary>Call after loading: the next few ticks settle the wires without counting as pulses.</summary>
+        public void WakeUp() => _wake = Gadgets.WakeTicks;
+
+        /// <summary>NUMBER, DECIMAL, RANDOM and COUNTER: a tall box with one pin per bit, labelled with what each bit is worth.</summary>
+        void BuildBitsPart(bool animate)
         {
             int bits = Bits;
             var half = PartInfo.HalfSize(Type, Param);
             HalfW = half.x;
             HalfH = half.y;
             float w = HalfW * 2f, h = HalfH * 2f;
-            bool number = Type == PartType.Number;
+            bool number = Type == PartType.Number, isDecimal = Type == PartType.Decimal;
             _outline = Art.MakeSprite(transform, "Outline", Art.Rounded, new Color(1, 1, 1, 0), new Vector2(w + 0.05f, h + 0.05f), 9);
             _body = Art.MakeSprite(transform, "Body", Art.Rounded, PartInfo.BodyColor(Type), new Vector2(w - 0.2f, h - 0.2f), 10);
             Art.MakeSprite(transform, "Shine", Art.Rounded, new Color(1, 1, 1, 0.07f), new Vector2(w - 0.4f, 0.5f), 11, new Vector3(0, HalfH - 0.4f, 0));
-            if (!number)
+            if (isDecimal)
                 _glow = Art.MakeSprite(transform, "Glow", Art.Glow, new Color(0.4f, 0.9f, 1f, 0f), new Vector2(w + 1f, Mathf.Min(h, 4f) + 1f), 8);
 
             bool roomy = HalfH > 1f;
-            Art.MakeText(transform, number ? "NUMBER" : "DECIMAL", new Vector3(0, HalfH - 0.38f, 0), 0.2f, Art.TextDim, 30);
-            float shift = number ? -0.22f : 0.22f; // keep the value clear of the pin labels
+            Art.MakeText(transform, PartInfo.Name(Type), new Vector3(0, HalfH - 0.38f, 0), 0.2f, Art.TextDim, 30);
+            float shift = number ? -0.22f : isDecimal ? 0.22f : 0f; // keep the value clear of the pin labels
             _mainText = Art.MakeText(transform, "0", new Vector3(shift, roomy ? 0.05f : -0.12f, 0), roomy ? 0.62f : 0.42f,
-                number ? Art.TextColor : new Color(0.45f, 0.92f, 1f), 30);
+                isDecimal ? new Color(0.45f, 0.92f, 1f) : Art.TextColor, 30);
             if (roomy) _subText = Art.MakeText(transform, "", new Vector3(shift, -HalfH + 0.4f, 0), 0.17f, Art.TextDim, 30);
 
             var names = new string[bits];
@@ -298,8 +407,9 @@ namespace LogicLab
                 int v = PartInfo.BitValue(bits, i);
                 names[i] = v < 10000 ? v.ToString() : "b" + (bits - 1 - i);
             }
-            Inputs = MakeChipPins(number ? new string[0] : names, true);
-            Outputs = MakeChipPins(number ? names : new string[0], false);
+            Inputs = MakeChipPins(isDecimal ? names : Type == PartType.Random ? new[] { "ROLL" }
+                                : Type == PartType.Counter ? new[] { "+1", "-1", "RST" } : new string[0], true);
+            Outputs = MakeChipPins(isDecimal ? new string[0] : names, false);
             _next = new bool[Outputs.Length];
             _pop = animate ? 0f : 1f;
             transform.localScale = Vector3.one * (animate ? 0.6f : 1f);
@@ -327,21 +437,22 @@ namespace LogicLab
             if (_subText != null) _subText.text = ClockSpeedNames[Param];
         }
 
-        Pin[] MakeChipPins(string[] names, bool input)
+        Pin[] MakeChipPins(string[] names, bool input, float spacing = 1f, System.Func<int, Color> tint = null)
         {
             int count = names.Length;
             var pins = new Pin[count];
             for (int i = 0; i < count; i++)
             {
-                float y = (count - 1) / 2f - i;
+                float y = ((count - 1) / 2f - i) * spacing;
                 var go = new GameObject(input ? $"In{i}" : $"Out{i}");
                 go.transform.SetParent(transform, false);
                 go.transform.localPosition = new Vector3(input ? -HalfW : HalfW, y, 0);
                 Art.MakeSprite(go.transform, "Ring", Art.Circle, new Color(0.05f, 0.06f, 0.08f), new Vector2(0.42f, 0.42f), 19);
                 var dot = Art.MakeSprite(go.transform, "Dot", Art.Circle, Art.SignalOff, new Vector2(0.3f, 0.3f), 20);
                 pins[i] = new Pin { Owner = this, IsInput = input, Index = i, Transform = go.transform, Dot = dot };
-                string label = names[i].Length > 4 ? names[i].Substring(0, 4) : names[i];
+                string label = names[i].Length > 4 && Type != PartType.Keypad ? names[i].Substring(0, 4) : names[i];
                 var t = Art.MakeText(transform, label, new Vector3(input ? -HalfW + 0.42f : HalfW - 0.42f, y, 0), 0.2f, new Color(1, 1, 1, 0.6f), 30);
+                if (tint != null) t.color = tint(i);
                 t.anchor = input ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
                 t.transform.localPosition += new Vector3(input ? -0.1f : 0.1f, 0, 0);
             }
@@ -422,8 +533,10 @@ namespace LogicLab
             if (!PartInfo.IsInputDevice(Type)) State = false;
             _clockCounter = 0;
             _clockState = false;
-            _lastPulse = false;
+            _lastPulse = _lastDown = false;
             _lastBuzzIn = false;
+            if (PartInfo.RemembersNumber(Type)) Number = 0;
+            Screen?.Reset();
             for (int i = 0; i < Outputs.Length; i++) { Outputs[i].Value = false; _next[i] = false; }
             foreach (var pin in Inputs) pin.Value = false;
             _sim?.Reset();
@@ -470,8 +583,37 @@ namespace LogicLab
                 case PartType.Rom:
                     Isa.ToPins(Program[RomAddress], _next);
                     break;
+                case PartType.Random:
+                case PartType.Counter:
+                    bool first = Inputs[0].Value;
+                    bool second = Inputs.Length > 1 && Inputs[1].Value;
+                    bool up = first && !_lastPulse, down = second && !_lastDown;
+                    _lastPulse = first;
+                    _lastDown = second;
+                    if (_wake > 0) { _wake--; up = down = false; }
+                    int old = Number;
+                    if (Type == PartType.Counter) Number = Gadgets.Count(Number, MaxNumber, up, down, Inputs[2].Value);
+                    else if (up) Number = Gadgets.Roll(Bits);
+                    if (Number != old || up || down) _flash = 1f;
+                    goto case PartType.Number;
                 case PartType.Number:
                     for (int i = 0; i < _next.Length; i++) _next[i] = (Number & PartInfo.BitValue(_next.Length, i)) != 0;
+                    break;
+                case PartType.Keypad:
+                    int held = _keys | _mousePad | _tapped;
+                    _tapped = 0;
+                    for (int i = 0; i < _next.Length; i++) _next[i] = (held & (1 << i)) != 0;
+                    break;
+                case PartType.Screen:
+                    bool dotB = false;
+                    for (int i = 0; i < Inputs.Length; i++)
+                    {
+                        _screenIn[i] = Inputs[i].Value;
+                        if (i >= 6 && i < 12 && Inputs[i].InWire != null) dotB = true;
+                    }
+                    Screen.Tick(_screenIn, dotB);
+                    _next[0] = Screen.Hit;
+                    if (Screen.B >= 0 && Screen.B == Screen.A && !Circuit.Silent) Achievements.DotsTouched = true;
                     break;
                 case PartType.Decimal:
                     break;
@@ -539,6 +681,22 @@ namespace LogicLab
                     _subText.text = ClockSpeedNames[Mathf.Clamp(Param, 0, ClockSpeedNames.Length - 1)];
                     _body.color = Color.Lerp(PartInfo.BodyColor(Type), Color.white, _flash * 0.35f);
                     break;
+                case PartType.Screen:
+                    for (int i = 0; i < _pixels.Length; i++)
+                    {
+                        // Where the dots touch, they blink between both colours.
+                        bool a = i == Screen.A, b = i == Screen.B;
+                        bool showB = b && (!a || Mathf.Repeat(Time.unscaledTime, 0.3f) < 0.15f);
+                        var colour = showB ? DotB : a ? DotA : Screen.IsLit(i) ? PixelLit : PixelOff;
+                        if (_pixels[i].color != colour) _pixels[i].color = colour;
+                    }
+                    break;
+                case PartType.Keypad:
+                    for (int i = 0; i < _pads.Length; i++)
+                        _pads[i].color = Outputs[i].Value ? new Color(0.25f, 0.75f, 0.45f) : i == 4 ? new Color(0.65f, 0.25f, 0.3f) : new Color(0.16f, 0.12f, 0.18f);
+                    break;
+                case PartType.Random:
+                case PartType.Counter:
                 case PartType.Number:
                     _mainText.text = Number.ToString();
                     if (_subText != null) _subText.text = Binary(Number, Bits);
@@ -585,8 +743,9 @@ namespace LogicLab
                     break;
             }
 
-            float outlineAlpha = _hover ? 0.35f : (Locked ? 0.12f : 0f);
-            _outline.color = new Color(1, 1, 1, Mathf.Lerp(_outline.color.a, outlineAlpha, Time.deltaTime * 15f));
+            float outlineAlpha = Selected ? 1f : _hover ? 0.35f : (Locked ? 0.12f : 0f);
+            var edge = Selected ? Art.ButtonActive : Color.white;
+            _outline.color = new Color(edge.r, edge.g, edge.b, Mathf.Lerp(_outline.color.a, outlineAlpha, Time.deltaTime * 15f));
         }
     }
 }

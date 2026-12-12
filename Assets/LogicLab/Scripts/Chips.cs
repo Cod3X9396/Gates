@@ -231,7 +231,9 @@ namespace LogicLab
             public ChipSim Sub;
             public int Param;      // clock speed
             public int[] Program;  // ROM
-            public int Number;     // NUMBER: a constant inside a chip
+            public int Number, InitialNumber; // NUMBER (a constant inside a chip), RANDOM, COUNTER
+            public bool LastDown, DotB;
+            public PixelScreen Screen;
         }
 
         Node[] _nodes;
@@ -270,7 +272,8 @@ namespace LogicLab
                     InitialState = pd.state && PartInfo.SavesState(type),
                     Param = pd.param,
                     Program = type == PartType.Rom ? Isa.FromHex(pd.rom) : null,
-                    Number = pd.num,
+                    Number = pd.num, InitialNumber = pd.num,
+                    Screen = type == PartType.Screen ? new PixelScreen() : null,
                 };
                 for (int i = 0; i < ins; i++) n.SrcNode[i] = -1;
                 if (outs > 0 && (PartInfo.IsGate(type) || PartInfo.IsMemory(type))) n.Out[0] = pd.state;
@@ -285,6 +288,7 @@ namespace LogicLab
                 if (wd.fromPin < 0 || wd.fromPin >= nodes[a].Out.Length || wd.toPin < 0 || wd.toPin >= nodes[b].In.Length) continue;
                 nodes[b].SrcNode[wd.toPin] = a;
                 nodes[b].SrcPin[wd.toPin] = wd.fromPin;
+                if (wd.toPin >= 6 && wd.toPin < 12) nodes[b].DotB = true;
             }
             sim._nodes = nodes.ToArray();
             sim._inputNodes = Map(def.inputIds, index);
@@ -305,7 +309,9 @@ namespace LogicLab
             foreach (var n in _nodes)
             {
                 n.State = n.InitialState;
-                n.LastPulse = n.ClockState = false;
+                n.LastPulse = n.LastDown = n.ClockState = false;
+                n.Number = n.InitialNumber;
+                n.Screen?.Reset();
                 n.ClockCounter = 0;
                 Array.Copy(n.InitialOut, n.Out, n.Out.Length);
                 Array.Clear(n.Next, 0, n.Next.Length);
@@ -359,6 +365,19 @@ namespace LogicLab
                         int addr = (n.In[0] ? 8 : 0) | (n.In[1] ? 4 : 0) | (n.In[2] ? 2 : 0) | (n.In[3] ? 1 : 0);
                         Isa.ToPins(n.Program[addr], n.Next);
                         break;
+                    case PartType.Screen:
+                        n.Screen.Tick(n.In, n.DotB);
+                        n.Next[0] = n.Screen.Hit;
+                        break;
+                    case PartType.Random:
+                        if (n.In[0] && !n.LastPulse) n.Number = Gadgets.Roll(n.Next.Length);
+                        n.LastPulse = n.In[0];
+                        goto case PartType.Number;
+                    case PartType.Counter:
+                        n.Number = Gadgets.Count(n.Number, (1 << n.Next.Length) - 1, n.In[0] && !n.LastPulse, n.In[1] && !n.LastDown, n.In[2]);
+                        n.LastPulse = n.In[0];
+                        n.LastDown = n.In[1];
+                        goto case PartType.Number;
                     case PartType.Number:
                         for (int i = 0; i < n.Next.Length; i++) n.Next[i] = (n.Number & PartInfo.BitValue(n.Next.Length, i)) != 0;
                         break;
@@ -366,6 +385,7 @@ namespace LogicLab
                     case PartType.Buzzer:
                     case PartType.Display:
                     case PartType.Decimal:
+                    case PartType.Keypad: // nothing can press it in there
                         break;
                     default:
                         n.Next[0] = PartInfo.Eval(n.Type, n.In.Length > 0 && n.In[0], n.In.Length > 1 && n.In[1]);

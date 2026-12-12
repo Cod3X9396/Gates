@@ -223,13 +223,13 @@ namespace LogicLab
         // ---------------------------------------------------------------- undo / redo
 
         /// <summary>
-        /// Gives a NUMBER or DECIMAL a different number of bit pins. The part is rebuilt in the same spot.
+        /// Gives a NUMBER, DECIMAL, RANDOM or COUNTER a different number of bit pins. The part is rebuilt in the same spot.
         /// Pins are added or removed at the TOP (the biggest bits), so every wire stays on the bit with
         /// the same value: the 1s wire stays on the 1s pin. Returns the new part (or the old one if there's no room).
         /// </summary>
         public Part ResizePart(Part part, int bits)
         {
-            if (part == null || !PartInfo.IsTranslator(part.Type)) return part;
+            if (part == null || !PartInfo.HasBits(part.Type)) return part;
             bits = Mathf.Clamp(bits, 1, PartInfo.MaxBits);
             if (bits == part.Bits) return part;
             var half = PartInfo.HalfSize(part.Type, bits);
@@ -246,7 +246,8 @@ namespace LogicLab
             foreach (var w in part.AllWires())
             {
                 int fromPin = w.From.Owner == part ? w.From.Index + shift : w.From.Index;
-                int toPin = w.To.Owner == part ? w.To.Index + shift : w.To.Index;
+                // (Only a DECIMAL's inputs are bits. ROLL, +1, -1 and RST stay where they are.)
+                int toPin = w.To.Owner == part && part.Type == PartType.Decimal ? w.To.Index + shift : w.To.Index;
                 if (fromPin < 0 || toPin < 0) continue; // that bit was removed
                 wires.Add((w.From.Owner.Id, fromPin, w.To.Owner.Id, toPin));
             }
@@ -260,6 +261,7 @@ namespace LogicLab
             var fresh = Circuit.AddPart(type, cell, id, false, null, bits);
             fresh.Locked = locked;
             fresh.SetLabel(label);
+            fresh.WakeUp();
             fresh.Number = number & fresh.MaxNumber; // fewer bits drop the biggest ones, like the pins
             foreach (var (fromPart, fromPin, toPart, toPin) in wires)
             {
@@ -544,7 +546,7 @@ namespace LogicLab
             ClearHistory();
 
             string work = PlayerPrefs.GetString("work_" + c.Id, "");
-            if (!string.IsNullOrEmpty(work)) SaveSystem.FromJson(Circuit, work);
+            SaveSystem.FromJson(Circuit, work); // (an empty board if there's no work yet)
             if (!TerminalsValid()) SpawnTerminals();
 
             // Shift the view right a little so the challenge panel doesn't cover the inputs.
@@ -554,6 +556,30 @@ namespace LogicLab
             Hud.RefreshMode();
             Hud.Toast($"Challenge: {c.Name}");
             Sfx.Play("place");
+        }
+
+        /// <summary>Starts (or goes back to) an endless puzzle.</summary>
+        public void StartEndless(int level) => StartChallenge(Endless.Current(level));
+
+        float _skipAskedAt = -10f;
+
+        /// <summary>Swaps the endless puzzle for a new one. Asks first if that would end a streak.</summary>
+        public void NextEndless()
+        {
+            if (Active == null || !Active.IsEndless) return;
+            int level = Active.Level, streak = Endless.Streak(level);
+            if (!Active.Solved && streak > 0 && Time.unscaledTime - _skipAskedAt > 4f)
+            {
+                _skipAskedAt = Time.unscaledTime;
+                Hud.Toast($"Skipping ends your streak of {streak}. Press Skip again if you're sure.", Art.Danger);
+                return;
+            }
+            _skipAskedAt = -10f;
+            // StartChallenge keeps the board it replaces. The old puzzle isn't needed, but the sandbox is.
+            string sandbox = _sandboxJson;
+            Active = null;
+            StartChallenge(Endless.Next(level));
+            _sandboxJson = sandbox;
         }
 
         public void ExitChallenge() => ExitChallenge(false);
@@ -659,7 +685,7 @@ namespace LogicLab
             var sb = new StringBuilder();
             bool allPass = true;
             int n = c.Inputs.Length;
-            bool big = n > 4; // big tables only list the wrong rows
+            bool big = n > 4 || c.IsEndless && n > 3; // big tables only list the wrong rows
             int fails = 0;
             for (int m = 0; m < (1 << n); m++)
             {
@@ -770,7 +796,13 @@ namespace LogicLab
 
             if (allPass)
             {
+                bool first = !c.Solved;
                 c.Solved = true;
+                if (c.IsEndless)
+                {
+                    if (first) Endless.OnSolved(c);
+                    Hud.RefreshMode(); // shows the new streak
+                }
                 string key = "best_" + c.Id;
                 int best = PlayerPrefs.GetInt(key, int.MaxValue);
                 bool record = gates < best;

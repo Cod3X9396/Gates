@@ -18,7 +18,9 @@ namespace LogicLab
         public ChipDef PlaceChip { get; private set; }
         public string HoverInfo { get; private set; } = "";
 
-        enum Drag { None, Wire, Move, Pan }
+        enum Drag { None, Wire, Move, Pan, Box }
+
+        public readonly Selection Selection = new Selection();
 
         GameManager Gm => GameManager.I;
         Circuit Circuit => Gm.Circuit;
@@ -37,6 +39,7 @@ namespace LogicLab
         string _pressSnapshot;   // board before a drag-move, for undo
         bool _moveRecorded;
         Part _heldButton;
+        int _pressedPad = -1;    // the KEYPAD button under the last press, or -1
 
         // Double-click to label a part
         Part _lastClickPart;
@@ -75,6 +78,8 @@ namespace LogicLab
         {
             CancelWire();
             ReleaseButton();
+            Selection.Clear();
+            Selection.EndBox();
             _drag = Drag.None;
             _movePart = null;
             _hoverPart = null;
@@ -85,7 +90,11 @@ namespace LogicLab
 
         void ReleaseButton()
         {
-            if (_heldButton != null) _heldButton.SetPressed(false);
+            if (_heldButton != null)
+            {
+                _heldButton.SetPressed(false);
+                _heldButton.PressPad(-1);
+            }
             _heldButton = null;
         }
 
@@ -99,6 +108,7 @@ namespace LogicLab
             }
             Tool = tool;
             if (tool == ToolMode.Place) PlaceType = type;
+            if (tool != ToolMode.Select) Selection.Clear();
             Gm.Hud.RefreshToolbar();
         }
 
@@ -133,7 +143,8 @@ namespace LogicLab
             bool overUI = EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
             bool modal = Gm.Hud.ModalOpen;
 
-            HandleKeys();
+            HandleKeys(mouse);
+            SendKeysToKeypads();
             if (!modal)
             {
                 HandleZoom(overUI);
@@ -165,7 +176,28 @@ namespace LogicLab
 
         // ---------------------------------------------------------------- keyboard
 
-        void HandleKeys()
+        static readonly KeyCode[] PadKeys = { KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.Return };
+
+        bool HasKeypad()
+        {
+            foreach (var p in Circuit.Parts) if (p.Type == PartType.Keypad) return true;
+            return false;
+        }
+
+        void SendKeysToKeypads()
+        {
+            int keys = 0;
+            if (!Gm.Hud.ModalOpen)
+                for (int i = 0; i < PadKeys.Length; i++)
+                    if (Input.GetKey(PadKeys[i]) || Input.GetKeyDown(PadKeys[i])) keys |= 1 << i;
+            foreach (var p in Circuit.Parts) if (p.Type == PartType.Keypad) p.SetKeys(keys);
+        }
+
+        static bool ShiftHeld => Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+        static bool CtrlHeld => Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)
+                                || Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand);
+
+        void HandleKeys(Vector3 mouse)
         {
             var hud = Gm.Hud;
 
@@ -181,15 +213,14 @@ namespace LogicLab
                 if (hud.ModalOpen) hud.CloseModals();
                 else if (_drag == Drag.Wire) CancelWire();
                 else if (Tool != ToolMode.Select) SetTool(ToolMode.Select);
+                else if (Selection.Count > 0) Selection.Clear();
                 else hud.OpenMenu();
             }
             if (Input.GetKeyDown(KeyCode.F11)) hud.ToggleFullscreen();
             if (Input.GetKeyDown(KeyCode.H) || Input.GetKeyDown(KeyCode.F1)) hud.ToggleHelp();
             if (hud.ModalOpen) return;
 
-            bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)
-                        || Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand);
-            bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            bool ctrl = CtrlHeld, shift = ShiftHeld;
 
             if (ctrl)
             {
@@ -197,13 +228,23 @@ namespace LogicLab
                 if (Input.GetKeyDown(KeyCode.Y)) Gm.Redo();
                 if (Input.GetKeyDown(KeyCode.S)) Gm.QuickSave();
                 if (Input.GetKeyDown(KeyCode.O)) hud.OpenSaves();
+                if (_drag != Drag.None) return; // finish the drag first
+                if (Input.GetKeyDown(KeyCode.A)) { SetTool(ToolMode.Select); Selection.SelectAll(); }
+                if (Input.GetKeyDown(KeyCode.C)) Selection.Copy(_hoverPart);
+                if (Input.GetKeyDown(KeyCode.X)) Selection.Cut(_hoverPart);
+                if (Input.GetKeyDown(KeyCode.V)) Selection.Paste(Snap(mouse));
+                if (Input.GetKeyDown(KeyCode.D)) Selection.Duplicate(_hoverPart, Snap(mouse));
                 return;
             }
 
             if (Input.GetKeyDown(KeyCode.Q)) SetTool(ToolMode.Select);
-            if (Input.GetKeyDown(KeyCode.X) || Input.GetKeyDown(KeyCode.Delete)) SetTool(ToolMode.Delete);
+            if (Input.GetKeyDown(KeyCode.X) || Input.GetKeyDown(KeyCode.Delete))
+            {
+                if (Selection.Count == 0) SetTool(ToolMode.Delete);
+                else if (_drag == Drag.None) Selection.Delete();
+            }
 
-            // 1-9, 0 pick the first ten parts; Shift+1-4 pick the rest.
+            // 1-9, 0 pick the first ten parts, with Shift the next ten. The last few have letters.
             for (int i = 0; i < 10; i++)
             {
                 var key = i == 9 ? KeyCode.Alpha0 : KeyCode.Alpha1 + i;
@@ -211,6 +252,10 @@ namespace LogicLab
                 int index = shift ? 10 + i : i;
                 if (index < PartInfo.All.Length) SetTool(ToolMode.Place, PartInfo.All[index]);
             }
+
+            if (Input.GetKeyDown(KeyCode.K)) SetTool(ToolMode.Place, PartType.Keypad);
+            if (Input.GetKeyDown(KeyCode.R)) SetTool(ToolMode.Place, PartType.Random);
+            if (Input.GetKeyDown(KeyCode.N)) SetTool(ToolMode.Place, PartType.Counter);
 
             if (Input.GetKeyDown(KeyCode.Space)) hud.TogglePause();
             if (Input.GetKeyDown(KeyCode.Period)) Gm.StepOnce();
@@ -223,11 +268,13 @@ namespace LogicLab
             if (Input.GetKeyDown(KeyCode.L) && _hoverPart != null) AskLabel(_hoverPart);
             if (Input.GetKeyDown(KeyCode.C)) hud.OpenChips();
 
+            // With a KEYPAD on the board the arrow keys belong to it; WASD still moves the camera.
+            bool arrows = !HasKeypad();
             Vector3 move = Vector3.zero;
-            if (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow)) move.y += 1;
-            if (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow)) move.y -= 1;
-            if (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow)) move.x -= 1;
-            if (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow)) move.x += 1;
+            if (Input.GetKey(KeyCode.W) || arrows && Input.GetKey(KeyCode.UpArrow)) move.y += 1;
+            if (Input.GetKey(KeyCode.S) || arrows && Input.GetKey(KeyCode.DownArrow)) move.y -= 1;
+            if (Input.GetKey(KeyCode.A) || arrows && Input.GetKey(KeyCode.LeftArrow)) move.x -= 1;
+            if (Input.GetKey(KeyCode.D) || arrows && Input.GetKey(KeyCode.RightArrow)) move.x += 1;
             Cam.transform.position += move.normalized * (Cam.orthographicSize * 1.4f * Time.unscaledDeltaTime);
         }
 
@@ -263,11 +310,12 @@ namespace LogicLab
                 return;
             }
             var b = new Bounds(Circuit.Parts[0].transform.position, Vector3.zero);
-            foreach (var p in Circuit.Parts) b.Encapsulate(p.transform.position);
-            b.Expand(5f);
+            foreach (var p in Circuit.Parts) b.Encapsulate(new Bounds(p.transform.position, new Vector3(p.HalfW, p.HalfH) * 2f));
+            b.Expand(4f);
             Cam.transform.position = new Vector3(b.center.x, b.center.y, -10);
+            // (A little extra height keeps parts clear of the bars at the top and bottom.)
             float sizeForWidth = b.size.x / (2f * Cam.aspect);
-            Cam.orthographicSize = Mathf.Clamp(Mathf.Max(b.size.y / 2f, sizeForWidth), 5f, 40f);
+            Cam.orthographicSize = Mathf.Clamp(Mathf.Max(b.size.y * 0.58f, sizeForWidth), 5f, 40f);
         }
 
         // ---------------------------------------------------------------- mouse
@@ -330,8 +378,10 @@ namespace LogicLab
                 else
                 {
                     var part = Circuit.PartAt(mouse);
-                    if (part != null)
+                    if (part != null && CtrlHeld) Selection.Flip(part);
+                    else if (part != null)
                     {
+                        if (!Selection.Contains(part)) Selection.Clear();
                         _drag = Drag.Move;
                         _movePart = part;
                         _moveOrigin = part.Cell;
@@ -343,6 +393,17 @@ namespace LogicLab
                             _heldButton = part;
                             part.SetPressed(true);
                         }
+                        _pressedPad = part.PadAt(mouse);
+                        if (_pressedPad >= 0)
+                        {
+                            _heldButton = part;
+                            part.PressPad(_pressedPad);
+                        }
+                    }
+                    else if (ShiftHeld)
+                    {
+                        _drag = Drag.Box;
+                        Selection.BeginBox(mouse);
                     }
                     else
                     {
@@ -366,17 +427,25 @@ namespace LogicLab
                         {
                             ReleaseButton(); // dragging a button moves it instead of holding it
                             var cell = Snap(mouse + _moveOffset);
-                            if (cell != _movePart.Cell && Circuit.CanPlace(cell, _movePart))
+                            bool group = Selection.Contains(_movePart);
+                            if (cell != _movePart.Cell && (group ? Selection.CanMove(cell - _movePart.Cell) : Circuit.CanPlace(cell, _movePart)))
                             {
                                 if (!_moveRecorded && _pressSnapshot != null)
                                 {
                                     Gm.RecordUndo(_pressSnapshot);
                                     _moveRecorded = true;
                                 }
-                                _movePart.SetCell(cell);
-                                _movePart.RedrawWires();
+                                if (group) Selection.Move(cell - _movePart.Cell);
+                                else
+                                {
+                                    _movePart.SetCell(cell);
+                                    _movePart.RedrawWires();
+                                }
                             }
                         }
+                        break;
+                    case Drag.Box:
+                        Selection.DragBox(mouse);
                         break;
                     case Drag.Pan:
                         PanBy(ref _lastScreen);
@@ -391,13 +460,20 @@ namespace LogicLab
                     case Drag.Wire:
                         FinishWire(mouse);
                         break;
+                    case Drag.Box:
+                        Selection.EndBox();
+                        if (Selection.Count > 0) Sfx.Play("click", 0.4f);
+                        break;
+                    case Drag.Pan:
+                        if (!_moved) Selection.Clear(); // a click on empty space
+                        break;
                     case Drag.Move:
                         if (_movePart != null)
                         {
                             if (!_moved)
                             {
                                 // (GetKeyUp too: a very quick Shift+click can release Shift in the same frame.)
-                                bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)
+                                bool shiftHeld = ShiftHeld
                                                  || Input.GetKeyUp(KeyCode.LeftShift) || Input.GetKeyUp(KeyCode.RightShift);
                                 if (_movePart.Type == PartType.Switch) _movePart.Toggle();
                                 else if (_movePart.Type == PartType.Number)
@@ -405,12 +481,13 @@ namespace LogicLab
                                     _movePart.SetNumber(_movePart.Number + (shiftHeld ? -1 : 1));
                                     Sfx.Play("click", 0.4f);
                                 }
-                                // Double-click a part to give it a label.
-                                if (_lastClickPart == _movePart && Time.unscaledTime - _lastClickTime < 0.35f)
+                                // Double-click a part to give it a label. (Not on a KEYPAD's buttons: those get tapped fast.)
+                                if (_pressedPad >= 0) _lastClickPart = null;
+                                else if (_lastClickPart == _movePart && Time.unscaledTime - _lastClickTime < 0.35f)
                                 {
                                     _lastClickPart = null;
                                     if (_movePart.Type == PartType.Rom) Gm.Hud.OpenRom(_movePart);
-                                    else if (PartInfo.IsTranslator(_movePart.Type))
+                                    else if (PartInfo.HasBits(_movePart.Type))
                                     {
                                         // The two clicks each changed a NUMBER by 1: take that back, then open its settings.
                                         if (_movePart.Type == PartType.Number) _movePart.SetNumber(_movePart.Number + (shiftHeld ? 2 : -2));
@@ -466,15 +543,14 @@ namespace LogicLab
                 return;
             }
             Gm.RecordUndo();
-            Circuit.AddPart(PlaceType, cell, 0, true, chip ? PlaceChip : null);
+            Circuit.AddPart(PlaceType, cell, 0, true, chip ? PlaceChip : null, PartInfo.DefaultParam(PlaceType));
             Sfx.Play("place");
             Achievements.OnPartPlaced(PlaceType, Circuit.Parts.Count);
             if (chip) Achievements.OnChipPlaced(PlaceChip);
         }
 
-        float PlaceHalfW => PlaceType == PartType.Chip && PlaceChip != null ? Part.ChipHalfW : PartInfo.HalfSize(PlaceType).x;
-        float PlaceHalfH => PlaceType == PartType.Chip && PlaceChip != null ? Part.ChipHalfH(PlaceChip) : PartInfo.HalfSize(PlaceType).y;
-
+        float PlaceHalfW => PlaceType == PartType.Chip && PlaceChip != null ? Part.ChipHalfW : PartInfo.HalfSize(PlaceType, PartInfo.DefaultParam(PlaceType)).x;
+        float PlaceHalfH => PlaceType == PartType.Chip && PlaceChip != null ? Part.ChipHalfH(PlaceChip) : PartInfo.HalfSize(PlaceType, PartInfo.DefaultParam(PlaceType)).y;
 
         bool DeleteAt(Vector3 mouse)
         {
@@ -488,6 +564,7 @@ namespace LogicLab
                     return true;
                 }
                 if (part == _hoverPart) _hoverPart = null;
+                Selection.Forget(part);
                 Gm.RecordUndo();
                 Circuit.RemovePart(part);
                 Sfx.Play("delete");
@@ -611,7 +688,7 @@ namespace LogicLab
             {
                 string extra = part.Locked ? "  [fixed]" : "";
                 string label = string.IsNullOrEmpty(part.Label) ? "" : $" \"{part.Label}\"";
-                string tip = part.Locked ? "" : "   <color=#6B7489>(double-click or L to label)</color>";
+                string tip = part.Locked || PartInfo.HasBits(part.Type) ? "" : "   <color=#6B7489>(double-click or L to label)</color>";
                 string hint = part.Type == PartType.Chip
                     ? $"your own chip, {part.Inputs.Length} in / {part.Outputs.Length} out. Open CHIPS (C) to edit it."
                     : PartInfo.Hint(part.Type);
@@ -620,6 +697,10 @@ namespace LogicLab
             else if (wire != null)
             {
                 HoverInfo = $"Wire ({(wire.Value ? "ON" : "OFF")}) - right-click to delete";
+            }
+            else if (Selection.Count > 0)
+            {
+                HoverInfo = $"{Selection.Plural(Selection.Count)} selected: drag to move, Ctrl+C copy, Ctrl+X cut, Ctrl+V paste, Delete to remove";
             }
             else
             {

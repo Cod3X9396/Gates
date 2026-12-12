@@ -60,7 +60,8 @@ namespace LogicLab
         bool _romUndoRecorded;
         readonly Image[] _romRows = new Image[Isa.Size];
         readonly Text[] _romOp = new Text[Isa.Size], _romVal = new Text[Isa.Size], _romBits = new Text[Isa.Size];
-        Button _chipsBtn;
+        Button _chipsBtn, _nextBtn;
+        readonly Button[] _endlessBtns = new Button[Endless.Levels.Length];
         ChipDef _pendingChipDelete;
         Text _listTitle;
         Transform _listContent, _savesContent, _trophyContent;
@@ -84,12 +85,13 @@ namespace LogicLab
 
         const string HelpText =
             "<b>BUILDING</b>\n" +
-            "•  Pick a part on the bottom bar (keys <b>1</b>-<b>0</b>, <b>Shift+1</b>-<b>9</b>), then click the board to place it.\n" +
+            "•  Pick a part on the bottom bar (or press the key shown on it), then click the board to place it.\n" +
             "•  <b>Wire</b> parts by dragging from a dot on the RIGHT of a part (output) to a dot on the LEFT of another (input).\n" +
             "•  <b>Click a SWITCH</b> to flip it. <b>Hold a BUTTON</b> to press it. <b>Drag</b> a part to move it.\n" +
             "•  <b>Right-click</b> a part or wire to delete it (or use the Delete tool, <b>X</b>).\n" +
             "•  <b>Double-click</b> a part (or hover it and press <b>L</b>) to give it a label. Double-click a CLOCK to change its speed, a ROM to program it.\n" +
-            "•  <b>Ctrl+Z</b> undo, <b>Ctrl+Y</b> redo.\n\n" +
+            "•  <b>Shift+drag</b> a box to select parts, then drag them together or press <b>Delete</b>. <b>Ctrl+click</b> adds or removes one.\n" +
+            "•  <b>Ctrl+C</b> copy, <b>Ctrl+X</b> cut, <b>Ctrl+V</b> paste, <b>Ctrl+D</b> duplicate, <b>Ctrl+A</b> all.   <b>Ctrl+Z</b> undo, <b>Ctrl+Y</b> redo.\n\n" +
             "<b>CAMERA</b>   Drag empty space or use <b>WASD</b> / arrows.  <b>Scroll</b> to zoom.  <b>F</b> frames everything.\n\n" +
             "<b>SIMULATION</b>   <b>Space</b> pause   •   <b>.</b> step one tick   •   <b>[</b> / <b>]</b> slower / faster\n\n" +
             "<b>SAVING</b>   <b>Saves</b> button or <b>F9</b>: five named slots.   <b>F5</b> / <b>Ctrl+S</b>: quick-save to the current slot.\n" +
@@ -99,11 +101,12 @@ namespace LogicLab
             "•  Wire a NOT gate's output back into its own input: a blinker!  Two NORs in a loop make a memory latch.\n" +
             "•  BUZZERS play a different note depending on how high they sit. Feed them from clocks to make music.\n" +
             "•  TOGGLE and MEMORY parts <b>remember</b> a bit. Chain TOGGLEs into a DISPLAY to build a counter!\n" +
+            "•  <b>Make a game:</b> steer dots on a SCREEN with a KEYPAD, COUNTERS and RANDOM. Try <b>Catch the dot</b> in Examples!\n" +
             "•  <b>NUMBER</b> turns a number into binary and <b>DECIMAL</b> turns binary back. Double-click either to pick how many bits.\n" +
             "•  <b>Guide</b>: build a real computer step by step, unlocking chips as you go. Then program it!\n" +
             "•  Stuck or curious? Load a ready-made circuit from <b>Examples</b> and take it apart.\n" +
             "•  <b>CHIPS</b> (<b>C</b>): turn any circuit into one reusable part. Switches become its inputs, lamps its outputs.\n" +
-            "•  Open <b>Challenges</b> to learn how computers are built. Use as few parts as par for a <b>PERFECT</b>.";
+            "•  Open <b>Challenges</b> to learn how computers are built. Use as few parts as par for a <b>PERFECT</b>. <b>Endless</b> puzzles never run out.";
 
         void Awake()
         {
@@ -228,6 +231,13 @@ namespace LogicLab
             {
                 _chTitle.text = ch.Name + (ch.Solved ? "  <color=#5CFF94>(solved)</color>" : "");
                 _chDesc.text = ch.Description;
+                _nextBtn.gameObject.SetActive(ch.IsEndless);
+                if (ch.IsEndless)
+                {
+                    _chDesc.text += $"\nStreak: <color=#FFD24D><b>{Endless.Streak(ch.Level)}</b></color>   Best: {Endless.BestStreak(ch.Level)}";
+                    _nextBtn.GetComponentInChildren<Text>().text = ch.Solved ? "<b>Next</b>" : "Skip";
+                    _nextBtn.GetComponent<Image>().color = ch.Solved ? Art.ButtonActive : Art.ButtonColor;
+                }
                 _chAllowed.text = "Allowed: " + ch.AllowedText() + $"   <color=#9AA3B5>Par: {ch.Par} parts</color>";
                 _chTable.text = ch.IsTimed ? "<b>Goal, step by step</b>\n" + ch.Goal() : "<b>Goal</b>\n" + ch.Goal();
                 _chResult.text = ch.IsTimed
@@ -359,41 +369,42 @@ namespace LogicLab
             Place(bar.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 14), new Vector2(100, 92));
             var h = bar.gameObject.AddComponent<HorizontalLayoutGroup>();
             h.padding = new RectOffset(8, 8, 10, 10);
-            h.spacing = 4;
+            h.spacing = 3;
             h.childAlignment = TextAnchor.MiddleCenter;
             h.childControlWidth = h.childControlHeight = true;
             h.childForceExpandWidth = h.childForceExpandHeight = false;
             var fit = bar.gameObject.AddComponent<ContentSizeFitter>();
             fit.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-            _selectBtn = Btn(bar.transform, "Select\n<size=14><color=#8A93A6>Q</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Select), 74, 72, 18);
-            _deleteBtn = Btn(bar.transform, "Delete\n<size=14><color=#8A93A6>X</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Delete), 74, 72, 18);
-            _undoBtn = Btn(bar.transform, "Undo\n<size=14><color=#8A93A6>Ctrl+Z</color></size>", () => Gm.Undo(), 68, 72, 17);
-            _redoBtn = Btn(bar.transform, "Redo\n<size=14><color=#8A93A6>Ctrl+Y</color></size>", () => Gm.Redo(), 68, 72, 17);
+            _selectBtn = Btn(bar.transform, "Select\n<size=14><color=#8A93A6>Q</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Select), 64, 72, 17);
+            _deleteBtn = Btn(bar.transform, "Delete\n<size=14><color=#8A93A6>X</color></size>", () => Gm.Board.SetTool(Board.ToolMode.Delete), 64, 72, 17);
+            _undoBtn = Btn(bar.transform, "Undo\n<size=14><color=#8A93A6>Ctrl+Z</color></size>", () => Gm.Undo(), 58, 72, 16);
+            _redoBtn = Btn(bar.transform, "Redo\n<size=14><color=#8A93A6>Ctrl+Y</color></size>", () => Gm.Redo(), 58, 72, 16);
 
             for (int i = 0; i < PartInfo.All.Length; i++)
             {
-                if (i == 0 || i == 3 || i == 10 || i == 14 || i == 17)
+                if (i == 0 || i == 3 || i == 10 || i == 14 || i == 17 || i == 19)
                 {
                     var gap = UIObj("Gap", bar.transform);
                     gap.AddComponent<LayoutElement>().preferredWidth = 8;
                 }
                 var type = PartInfo.All[i];
-                string key = i < 9 ? (i + 1).ToString() : i == 9 ? "0" : "Shift+" + (i - 9);
+                string key = i < 9 ? (i + 1).ToString() : i == 9 ? "0" : i < 19 ? "Shift+" + (i - 9) : new[] { "Shift+0", "K", "R", "N" }[i - 19];
                 string name = PartInfo.Name(type);
-                int size = name.Length > 6 ? 13 : name.Length > 5 ? 14 : name.Length > 4 ? 16 : 18;
+                int size = name.Length > 6 ? 12 : name.Length > 5 ? 13 : name.Length > 4 ? 15 : 18;
                 var b = Btn(bar.transform, $"<size={size}>{name}</size>\n<size=13><color=#8A93A6>{key}</color></size>",
-                    () => Gm.Board.SetTool(Board.ToolMode.Place, type), 68, 72, 18);
+                    () => Gm.Board.SetTool(Board.ToolMode.Place, type), 60, 72, 18);
+                b.GetComponentInChildren<Text>().horizontalOverflow = HorizontalWrapMode.Overflow; // keep long names on one line
                 // a coloured strip matching the part
                 var strip = Panel(b.transform, "Strip", PartInfo.BodyColor(type));
                 strip.raycastTarget = false;
-                Place(strip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(52, 6));
+                Place(strip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(46, 6));
                 _partButtons[type] = b;
             }
 
             var chipGap = UIObj("Gap", bar.transform);
             chipGap.AddComponent<LayoutElement>().preferredWidth = 8;
-            _chipsBtn = Btn(bar.transform, "<size=16><b>CHIPS</b></size>\n<size=13><color=#8A93A6>C</color></size>", OpenChips, 70, 72, 18);
+            _chipsBtn = Btn(bar.transform, "<size=16><b>CHIPS</b></size>\n<size=13><color=#8A93A6>C</color></size>", OpenChips, 64, 72, 18);
             var chipStrip = Panel(_chipsBtn.transform, "Strip", new Color(0.55f, 0.75f, 1f));
             chipStrip.raycastTarget = false;
             Place(chipStrip.rectTransform, new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0, 5), new Vector2(52, 6));
@@ -418,10 +429,11 @@ namespace LogicLab
             _chTable = Label(panel.transform, "", 20, Art.TextDim, TextAnchor.UpperLeft);
 
             var row = Row(panel.transform);
-            var runBtn = Btn(row, "<b>Run Test</b> (T)", () => Gm.RunTest(), 180, 50);
+            var runBtn = Btn(row, "<b>Run Test</b> (T)", () => Gm.RunTest(), 165, 50, 20);
             runBtn.GetComponent<Image>().color = new Color(0.2f, 0.55f, 0.35f);
-            Btn(row, "Reset", () => Gm.ResetChallenge(), 110, 50);
-            Btn(row, "Exit", () => Gm.ExitChallenge(), 110, 50);
+            _nextBtn = Btn(row, "Skip", () => Gm.NextEndless(), 85, 50, 20);
+            Btn(row, "Reset", () => Gm.ResetChallenge(), 80, 50, 20);
+            Btn(row, "Exit", () => Gm.ExitChallenge(), 70, 50, 20);
 
             _chResult = Label(panel.transform, "", 19, Art.TextColor, TextAnchor.UpperLeft);
             _challengePanel.SetActive(false);
@@ -470,6 +482,20 @@ namespace LogicLab
             Sub(box, "Each puzzle gives you input switches and output lamps. Build the circuit in between.\n" +
                      "Puzzles 13-18 are <b>timed</b>: the circuit has to remember. Use as few parts as par for a <color=#FFD24D>PERFECT</color>.");
 
+            Label(box, "<b>ENDLESS</b>   <size=17><color=#9AA3B5>A new made-up puzzle every time. How long can you keep a streak going?</color></size>",
+                20, new Color(1f, 0.85f, 0.5f), TextAnchor.MiddleLeft);
+            var endless = Row(box);
+            for (int i = 0; i < _endlessBtns.Length; i++)
+            {
+                int level = i;
+                _endlessBtns[i] = Btn(endless, "", () =>
+                {
+                    _listModal.SetActive(false);
+                    Gm.StartEndless(level);
+                }, 295, 64, 20);
+                _endlessBtns[i].GetComponent<Image>().color = new Color(0.36f, 0.25f, 0.5f);
+            }
+
             var content = UIObj("List", box);
             var grid = content.AddComponent<GridLayoutGroup>();
             grid.cellSize = new Vector2(295, 64);
@@ -486,6 +512,9 @@ namespace LogicLab
         void OpenChallengeList()
         {
             foreach (Transform child in _listContent) Destroy(child.gameObject);
+            for (int i = 0; i < _endlessBtns.Length; i++)
+                _endlessBtns[i].GetComponentInChildren<Text>().text =
+                    $"<b>{Endless.Levels[i]}</b>\n<size=15><color=#D9C8F0>streak {Endless.Streak(i)}  -  best {Endless.BestStreak(i)}</color></size>";
             int solved = 0, perfect = 0;
             foreach (var ch in Challenges.All)
             {
@@ -511,23 +540,31 @@ namespace LogicLab
 
         void BuildExamples()
         {
-            _examplesModal = Modal("Examples", 900, out var box);
+            _examplesModal = Modal("Examples", 1280, out var box);
             Title(box, "EXAMPLE CIRCUITS");
             Sub(box, "Load one to see how it works, then change it. It replaces the board, but Ctrl+Z brings yours back.");
+            var content = UIObj("List", box);
+            var grid = content.AddComponent<GridLayoutGroup>();
+            grid.cellSize = new Vector2(608, 100);
+            grid.spacing = new Vector2(10, 8);
+            grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+            grid.constraintCount = 2;
+            grid.childAlignment = TextAnchor.UpperCenter;
+            content.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
             foreach (var ex in Examples.All)
             {
                 var e = ex;
-                var b = Btn(box, $"<b>{e.Name}</b>\n<size=16><color=#9AA3B5>{e.Description}</color></size>", () =>
+                var b = Btn(content.transform, $"<b>{e.Name}</b>\n<size=16><color=#9AA3B5>{e.Description}</color></size>", () =>
                 {
                     _examplesModal.SetActive(false);
                     Gm.LoadExample(e);
-                }, 850, 78, 21);
+                }, 608, 100, 21);
                 var t = b.GetComponentInChildren<Text>();
                 t.alignment = TextAnchor.MiddleLeft;
                 t.rectTransform.offsetMin = new Vector2(18, 4);
                 t.rectTransform.offsetMax = new Vector2(-18, -4);
             }
-            Btn(box, "Close", () => _examplesModal.SetActive(false), 850, 50);
+            Btn(box, "Close", () => _examplesModal.SetActive(false), 1226, 50);
         }
 
         public void OpenExamples() => ShowModal(_examplesModal);
@@ -841,7 +878,7 @@ namespace LogicLab
 
         public void OpenNumberSettings(Part part)
         {
-            if (part == null || !PartInfo.IsTranslator(part.Type)) return;
+            if (part == null || !PartInfo.HasBits(part.Type)) return;
             _numPart = part;
             bool number = part.Type == PartType.Number;
             _numFieldRow.SetActive(number);
@@ -895,14 +932,20 @@ namespace LogicLab
             if (_numPart == null) return;
             bool number = _numPart.Type == PartType.Number;
             int bits = _numPart.Bits, max = _numPart.MaxNumber;
-            _numTitle.text = number ? "NUMBER  <size=20><color=#9AA3B5>number to binary</color></size>"
-                                    : "DECIMAL  <size=20><color=#9AA3B5>binary to number</color></size>";
+            string what = number ? "number to binary" : _numPart.Type == PartType.Decimal ? "binary to number"
+                        : _numPart.Type == PartType.Random ? "random numbers" : "counts up and down";
+            _numTitle.text = $"{PartInfo.Name(_numPart.Type)}  <size=20><color=#9AA3B5>{what}</color></size>";
             _numBits.text = bits.ToString();
             if (number)
             {
                 _numField.text = _numPart.Number.ToString();
                 _numInfo.text = $"<b>{_numPart.Number}</b> in binary is <b><color=#5CFF94>{Part.Binary(_numPart.Number, bits)}</color></b>\n" +
                                 $"<size=16>{bits} bits hold 0 to {max}. Each pin is one bit; the top pin is worth {PartInfo.BitValue(bits, 0)}.</size>";
+            }
+            else if (_numPart.Type != PartType.Decimal)
+            {
+                _numInfo.text = $"{bits} bits: {(_numPart.Type == PartType.Random ? "rolls" : "counts")} <b>0 to {max}</b>\n" +
+                                "<size=16>A SCREEN's X and Y use 3 bits each (0 to 7).</size>";
             }
             else
             {

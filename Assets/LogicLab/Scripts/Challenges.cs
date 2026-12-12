@@ -26,6 +26,9 @@ namespace LogicLab
         public Step[] Steps;                // timed challenges: inputs change in this order and the circuit must remember
         public int Par;                     // the fewest parts we know of; match it for a PERFECT
 
+        public int Level = -1;              // endless puzzles: which difficulty they came from
+
+        public bool IsEndless => Level >= 0;
         public bool IsTimed => Steps != null;
         public int Best => PlayerPrefs.GetInt("best_" + Id, -1);
         public bool Perfect => Solved && Best >= 0 && Best <= Par;

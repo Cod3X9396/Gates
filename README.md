@@ -9,13 +9,17 @@ wire them into lamps, buzzers and hex displays, and watch glowing signal pulses 
   explaining each idea and unlocking ready-made chips (adders, registers, a program counter) as you solve the steps.
 - **Translators:** **NUMBER** turns a number you type into binary, and **DECIMAL** turns binary back into a number.
   Choose how many bits (pins) each one has, from 1 to 16.
+- **Make your own games:** light up an 8x8 **SCREEN**, steer with the **KEYPAD**, roll **RANDOM** numbers and keep score
+  with a **COUNTER**. Load **Examples > Catch the dot** to play one and take it apart.
+- **Copy and paste:** drag a box around parts to move, copy or delete them together.
 - **Sandbox:** build anything. Save up to **5 named circuits**, with undo/redo and adjustable simulation speed.
 - **Chips:** like `def` in Python. Turn any circuit into one reusable part and stack it as many times as you like.
 - **Examples:** ready-made circuits (binary counter, memory latch, music box, full adder...) to load and take apart.
 - **Challenges:** 22 puzzles, from "make a NOT gate out of NANDs" to a full adder, timed puzzles where the
   circuit has to remember (latches, counters, flip-flops, registers) and the computer's control unit.
   Each has a **par**: match it for a PERFECT. Plus 5 **programming puzzles** for the computer you build.
-- **Trophies:** 22 goals to unlock, like building a feedback loop, playing a tune on buzzers or running your first program.
+- **Endless puzzles:** a new made-up truth table every time, in Easy, Medium and Hard, with a streak to keep going.
+- **Trophies:** 24 goals to unlock, like building a feedback loop, playing a tune on buzzers or running your first program.
 - **Ships as a Windows .exe:** see [Part 2](#part-2-make-the-exe).
 
 The whole game (camera, grid, art, sound and UI) is **built by code when you press Play**,
@@ -57,7 +61,7 @@ Press the **▶ Play** button at the top-center of the Unity window. That's it. 
 
 | Action | Control |
 |---|---|
-| Choose a part | Click it on the bottom bar, or press **1**-**0** (and **Shift+1**-**9** for BUF, BUTTON, BUZZER, DISPLAY, TOGGLE, MEMORY, ROM, NUMBER, DECIMAL) |
+| Choose a part | Click it on the bottom bar, or press **1**-**0** (**Shift+1**-**0** for BUF, BUTTON, BUZZER, DISPLAY, TOGGLE, MEMORY, ROM, NUMBER, DECIMAL, SCREEN; **K** KEYPAD, **R** RANDOM, **N** COUNTER) |
 | Place it | Left-click on the board |
 | Wire two parts | Drag from a dot on the **right** side of a part (output) to a dot on the **left** side of another (input) |
 | Flip a switch / press a button | Click it / hold the mouse down on it |
@@ -65,13 +69,17 @@ Press the **▶ Play** button at the top-center of the Unity window. That's it. 
 | Change a CLOCK's speed | Double-click it (1/4 Hz to 5 Hz) |
 | Write a program into a ROM | Double-click the ROM |
 | Change a NUMBER | Click it (+1), Shift+click (-1), or double-click to type a number |
-| Change how many bits a NUMBER / DECIMAL has | Double-click it, then **-** / **+** |
+| Change how many bits a NUMBER / DECIMAL / RANDOM / COUNTER has | Double-click it, then **-** / **+** |
 | The step-by-step computer guide | **Guide** button (top bar) |
 | Your chips (make, place, edit) | **CHIPS** button or **C** |
 | Undo / redo | **Ctrl+Z** / **Ctrl+Y** |
 | Move a part | Drag it |
+| Select several parts | **Shift+drag** a box around them (**Ctrl+click** adds or removes one, **Ctrl+A** selects all) |
+| Move / delete the selection | Drag any selected part / **Delete** |
+| Copy / cut / paste / duplicate | **Ctrl+C** / **Ctrl+X** / **Ctrl+V** / **Ctrl+D** (with nothing selected, uses the part under the mouse) |
+| Use a KEYPAD | Arrow keys and **Enter** (FIRE), or click its buttons |
 | Delete | Right-click a part or wire (or choose **Delete** / press **X**, then click) |
-| Move the camera | Drag empty space, or **WASD** / arrow keys |
+| Move the camera | Drag empty space, or **WASD** / arrow keys (just WASD while there's a KEYPAD on the board) |
 | Zoom | Mouse wheel |
 | Frame everything | **F** |
 | Pause / step one tick | **Space** / **.** |
@@ -103,6 +111,13 @@ Loading a slot can be undone with Ctrl+Z. Whatever is on the board is also kept 
   and each pin is labelled with its value. Double-click either one to pick how many bits it has (1 to 16, 8 to start):
   more bits means more pins and bigger numbers. Pins are added or removed at the top, so your wires stay on the same bits.
   Type a number too big for the bits and the NUMBER grows to fit. Load **Examples > Number translator** to try it.
+- **SCREEN** has 8x8 pixels and two dots. X and Y (3 bits each, 0 to 7, with 0,0 at the bottom left) say where each dot is.
+  **DRAW** leaves a trail behind the yellow dot and **CLR** wipes it. The pink dot only shows once it's wired up.
+  **HIT** turns ON when the dots touch, or when the yellow dot moves onto a pixel that's already drawn.
+- **KEYPAD** turns the arrow keys and Enter into five outputs.
+- **RANDOM** picks a new random number each time **ROLL** turns ON.
+- **COUNTER** adds 1 when **+1** turns ON and takes away 1 when **-1** turns ON, wrapping around at both ends. **RST** sets it to 0.
+  Wire a KEYPAD's left and right into one and you have a dot you can steer.
 - **ROM** holds a 16-line program. Its 4 inputs pick a line (the address) and its 6 outputs show that line's
   instruction: 2 opcode bits and a 4-bit number. Double-click it to write the program.
 
@@ -152,6 +167,9 @@ tries every input combination and shows which rows are right. **Timed** puzzles 
 switches in a set order instead, so your circuit has to remember what came before. Every puzzle has a
 **par**, the fewest parts we know of: match it for a **PERFECT** (or beat it!). Your best score is saved.
 
+**Endless puzzles** (at the top of the Challenges list) are made up on the spot by wiring random gates together, so there's
+always an answer. Solve one and press **Next** to grow your streak. **Skip** gives up on a puzzle and ends the streak.
+
 **Timing:** the simulation runs at 20 ticks per second, and every gate takes one tick to update.
 That delay is what lets feedback loops work: wire a NOT gate's output back into its own input and
 you've built a blinking oscillator. Two NOR gates wired in a loop make a memory latch!
@@ -171,8 +189,11 @@ Everything lives in `Assets/LogicLab/Scripts/`:
 | `PartInfo.cs` | The rules for each part type: how many pins, colour, name, and the logic itself |
 | `Wire.cs` | A wire between two pins and how it's drawn |
 | `Board.cs` | Mouse and keyboard controls |
+| `Selection.cs` | Box-select, group move, copy and paste |
+| `Gadgets.cs` | How the SCREEN, RANDOM and COUNTER parts work |
 | `Hud.cs` | The on-screen interface (toolbar, save slots, menu, trophies, settings, help) |
 | `Challenges.cs` | The puzzle list, including timed ones. **Easy to add your own!** |
+| `Endless.cs` | Makes up the endless puzzles and keeps the streaks |
 | `Examples.cs` | The ready-made example circuits |
 | `Chips.cs` | Your chip library (chips.json) and the logic that runs inside each placed chip |
 | `Builtins.cs` | The built-in chips you unlock in the Guide, each built from gates and smaller chips |

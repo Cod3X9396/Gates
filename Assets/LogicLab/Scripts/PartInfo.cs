@@ -15,7 +15,11 @@ namespace LogicLab
         Chip,  // a chip; which one is stored by name
         Rom,   // program memory for the computer: 16 instructions
         Number,  // translator: a number you type, out as binary (Param = how many bits)
-        Decimal  // translator: binary in, shown as a normal number (Param = how many bits)
+        Decimal, // translator: binary in, shown as a normal number (Param = how many bits)
+        Screen,  // 8x8 pixels with two dots to steer
+        Keypad,  // arrow keys + Enter
+        Random,  // new random bits each time it's rolled (Param = how many bits)
+        Counter  // counts up and down (Param = how many bits)
     }
 
     /// <summary>Static facts about each part type: pins, name, colour and logic.</summary>
@@ -28,14 +32,21 @@ namespace LogicLab
             PartType.Not, PartType.And, PartType.Or, PartType.Nand, PartType.Nor, PartType.Xor, PartType.Xnor,
             PartType.Buffer, PartType.Button, PartType.Buzzer, PartType.Display,
             PartType.Toggle, PartType.Memory, PartType.Rom,
-            PartType.Number, PartType.Decimal
+            PartType.Number, PartType.Decimal,
+            PartType.Screen, PartType.Keypad, PartType.Random, PartType.Counter
         };
 
         /// <summary>NUMBER and DECIMAL can have 1 to 16 bit pins ("cells"); 8 when first placed.</summary>
         public const int MaxBits = 16, DefaultBits = 8;
 
-        /// <summary>The translators: their pin count comes from their Param.</summary>
-        public static bool IsTranslator(PartType t) => t == PartType.Number || t == PartType.Decimal;
+        /// <summary>Parts whose number of bit pins you choose: it comes from their Param.</summary>
+        public static bool HasBits(PartType t) => t == PartType.Number || t == PartType.Decimal || RemembersNumber(t);
+
+        /// <summary>Parts that hold a number of their own while they run.</summary>
+        public static bool RemembersNumber(PartType t) => t == PartType.Random || t == PartType.Counter;
+
+        /// <summary>The Param a part starts with when you place it.</summary>
+        public static int DefaultParam(PartType t) => RemembersNumber(t) ? 4 : 0;
 
         public static int BitsOf(int param) => param <= 0 ? DefaultBits : Mathf.Clamp(param, 1, MaxBits);
 
@@ -55,6 +66,10 @@ namespace LogicLab
             {
                 case PartType.Number: return 0;
                 case PartType.Decimal: return BitsOf(param);
+                case PartType.Screen: return PixelScreen.InputPins;
+                case PartType.Keypad: return 0;
+                case PartType.Random: return 1;
+                case PartType.Counter: return 3;
                 case PartType.Switch:
                 case PartType.Button:
                 case PartType.Clock: return 0;
@@ -69,14 +84,17 @@ namespace LogicLab
         }
 
         public static int OutputCount(PartType t, int param = 0) =>
-            t == PartType.Number ? BitsOf(param) :
+            t == PartType.Number || RemembersNumber(t) ? BitsOf(param) :
+            t == PartType.Keypad ? 5 :
             t == PartType.Rom ? 6 : t == PartType.Lamp || t == PartType.Buzzer || t == PartType.Display || t == PartType.Decimal ? 0 : 1;
 
         /// <summary>Half the footprint in cells for parts bigger than the usual 2x2 (chips are sized by their pins).</summary>
         public static Vector2 HalfSize(PartType t, int param = 0)
         {
             if (t == PartType.Rom) return new Vector2(1.5f, 3f);
-            if (IsTranslator(t)) return new Vector2(1.5f, Mathf.Max(1f, BitsOf(param) / 2f));
+            if (t == PartType.Screen) return new Vector2(5f, 4.5f);
+            if (t == PartType.Keypad) return new Vector2(2f, 2.5f);
+            if (HasBits(t)) return new Vector2(1.5f, Mathf.Max(t == PartType.Counter ? 1.5f : 1f, BitsOf(param) / 2f));
             return Vector2.one;
         }
 
@@ -115,9 +133,21 @@ namespace LogicLab
             if (t == PartType.Memory && input) return index == 0 ? "Data" : "Write";
             if (t == PartType.Rom) return input ? new[] { "A3 (8s)", "A2 (4s)", "A1 (2s)", "A0 (1s)" }[index]
                                                 : new[] { "OP1", "OP0", "N3 (8s)", "N2 (4s)", "N1 (2s)", "N0 (1s)" }[index];
+            if (t == PartType.Keypad) return KeypadPins[index];
+            if (t == PartType.Random && input) return "Roll";
+            if (t == PartType.Counter && input) return new[] { "+1", "-1", "Reset" }[index];
+            if (t == PartType.Screen)
+            {
+                if (!input) return "HIT";
+                if (index >= 12) return index == 12 ? "DRAW" : "CLEAR";
+                string dot = index < 6 ? "yellow dot" : "pink dot";
+                return $"{dot} {(index % 6 < 3 ? "X" : "Y")} ({4 >> (index % 3)}s bit)";
+            }
             if (input && InputCount(t) == 2) return index == 0 ? "A" : "B";
             return "";
         }
+
+        public static readonly string[] KeypadPins = { "UP", "DOWN", "LEFT", "RIGHT", "FIRE" };
 
         public static string Hint(PartType t)
         {
@@ -142,6 +172,10 @@ namespace LogicLab
                 case PartType.Rom: return "Holds a program of 16 instructions. The address inputs pick one; the outputs show it. Double-click to write the program.";
                 case PartType.Number: return "Translator: turns a normal number into binary, one bit per pin (the top pin is worth the most). Click +1, Shift+click -1, double-click to type a number or change how many bits.";
                 case PartType.Decimal: return "Translator: reads the binary on its pins (the top pin is worth the most) and shows it as a normal number. Double-click to change how many bits.";
+                case PartType.Screen: return "X and Y steer the dots. DRAW leaves a trail. HIT is ON when the dots touch or yellow moves onto a drawing.";
+                case PartType.Keypad: return "Press the arrow keys and Enter (FIRE), or click its buttons. Each output is ON while its key is held.";
+                case PartType.Random: return "Picks a new random number each time Roll turns ON. Double-click to change how many bits.";
+                case PartType.Counter: return "Counts up when +1 turns ON and down when -1 turns ON, wrapping around. Great for scores and moving dots. Double-click to change how many bits.";
             }
             return "";
         }
@@ -169,6 +203,10 @@ namespace LogicLab
                 case PartType.Rom: return new Color(0.16f, 0.2f, 0.32f);
                 case PartType.Number: return new Color(0.16f, 0.3f, 0.4f);
                 case PartType.Decimal: return new Color(0.12f, 0.14f, 0.2f);
+                case PartType.Screen: return new Color(0.17f, 0.19f, 0.25f);
+                case PartType.Keypad: return new Color(0.33f, 0.2f, 0.3f);
+                case PartType.Random: return new Color(0.45f, 0.22f, 0.22f);
+                case PartType.Counter: return new Color(0.2f, 0.35f, 0.24f);
             }
             return Color.gray;
         }

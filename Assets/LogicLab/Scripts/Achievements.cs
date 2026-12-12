@@ -38,6 +38,8 @@ namespace LogicLab
             new Info("chip_nest", "Chips All the Way Down", "Place a chip that has another chip inside it."),
             new Info("hello_world", "Hello, World", "Solve your first programming puzzle on the computer."),
             new Info("computer", "Computer Scientist", "Solve every programming puzzle."),
+            new Info("gotcha", "Gotcha!", "Make the two dots on a SCREEN touch."),
+            new Info("streak5", "On a Roll", "Solve 5 endless puzzles in a row."),
         };
 
         public static bool IsUnlocked(string id) => PlayerPrefs.GetInt("ach_" + id, 0) == 1;
@@ -99,6 +101,9 @@ namespace LogicLab
             if (n >= 25) Unlock("wires25");
         }
 
+        /// <summary>Set by the simulation when two SCREEN dots meet; checked by <see cref="Poll"/>.</summary>
+        public static bool DotsTouched;
+
         static int _pendingBeeps;
         static int _digitsSeen; // one bit per hex digit shown this session
 
@@ -115,6 +120,7 @@ namespace LogicLab
                 PlayerPrefs.SetInt("ach_beeps", n);
                 if (n >= 30) Unlock("maestro");
             }
+            if (DotsTouched) { DotsTouched = false; Unlock("gotcha"); }
             foreach (var p in c.Parts)
             {
                 if (p.LampLit) Unlock("light");
